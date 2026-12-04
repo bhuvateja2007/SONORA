@@ -1,0 +1,8 @@
+{
+  "name": "SONORA",
+  "description": "Personal lossless music player and spatial studio with Google Drive streaming, offline library sync, and Android companion.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

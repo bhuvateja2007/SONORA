@@ -1,0 +1,6 @@
+<resources>
+    <string name="app_name">SONORA</string>
+    <string name="island_notification_channel">SONORA Playback &amp; Floating Island</string>
+    <string name="island_notification_title">SONORA Audio Engine</string>
+    <string name="island_notification_subtitle">Liquid Glass Island active</string>
+</resources>

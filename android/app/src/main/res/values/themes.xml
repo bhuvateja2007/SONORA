@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.SONORA" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/sonora_obsidian</item>
+        <item name="android:statusBarColor">@color/sonora_obsidian</item>
+        <item name="android:navigationBarColor">@color/sonora_obsidian</item>
+    </style>
+</resources>

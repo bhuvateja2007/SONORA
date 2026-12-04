@@ -1,0 +1,317 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SONORA — Now Playing (Desktop)</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" data-stitch-original-src="cf92170cf2f07bc4===../../tailwind.config.js">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'electric-orange': '#FF7138',
+        'on-electric-orange': '#0B0B0D',
+        'electric-orange-soft': '#380D00',
+        'on-electric-orange-soft': '#FFB59B',
+        'surface': '#0B0B0D',
+        'on-surface': '#F5F5F7',
+        'surface-elevated': '#17171B',
+        'on-surface-elevated': '#F5F5F7',
+        'surface-secondary': '#202025',
+        'on-surface-secondary': '#F5F5F7',
+        'on-surface-muted': '#92929B',
+        'outline': '#474649',
+        'outline-subtle': '#2C2C32',
+        'success': '#30D158',
+        'on-success': '#0B0B0D',
+        'warning': '#FFD60A',
+        'on-warning': '#0B0B0D',
+        'error': '#FF453A',
+        'on-error': '#0B0B0D',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '10px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '20px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '40px',
+        'page-margin': '16px',
+      },
+      fontFamily: {
+        'display': ['"Inter"', 'sans-serif'],
+        'headline': ['"Inter"', 'sans-serif'],
+        'title': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+        'mono': ['"JetBrains Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['40px', { lineHeight: '48px', letterSpacing: '-0.8px', fontWeight: '700' }],
+        'display-lg-mobile': ['28px', { lineHeight: '34px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'headline-lg': ['32px', { lineHeight: '38px', letterSpacing: '-0.6px', fontWeight: '700' }],
+        'headline-md': ['24px', { lineHeight: '30px', letterSpacing: '-0.4px', fontWeight: '600' }],
+        'headline-sm': ['20px', { lineHeight: '26px', letterSpacing: '-0.25px', fontWeight: '600' }],
+        'title-lg': ['18px', { lineHeight: '24px', letterSpacing: '-0.15px', fontWeight: '600' }],
+        'title-md': ['16px', { lineHeight: '22px', letterSpacing: '-0.1px', fontWeight: '600' }],
+        'body-lg': ['16px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '18px', letterSpacing: '0.1px', fontWeight: '500' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '500' }],
+        'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.3px', fontWeight: '500' }],
+        'mono-md': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '500' }],
+        'mono-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.2px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'surface-enter': '280ms',
+        'surface-exit': '180ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>.material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }</style>
+</head>
+<body class="bg-surface text-on-surface font-body antialiased selection:bg-electric-orange selection:text-on-electric-orange">
+  <div class="min-h-screen flex bg-surface">
+    <!-- Persistent Desktop Sidebar -->
+    <aside class="w-60 shrink-0 min-h-screen bg-surface-elevated border-r border-outline-subtle/60 flex flex-col justify-between p-5">
+      <div class="flex flex-col gap-8">
+        <div class="flex items-center gap-2.5 px-2">
+          <div class="w-8 h-8 rounded-md bg-electric-orange flex items-center justify-center text-on-electric-orange">
+            <span class="material-symbols-outlined text-headline-sm" style="font-variation-settings: &#39;FILL&#39; 1;">graphic_eq</span>
+          </div>
+          <span class="font-display text-title-lg tracking-tight text-on-surface" data-design-text-token="title-lg">SONORA</span>
+        </div>
+
+        <nav aria-label="Main menu">
+          <ul data-component-id="list-interactive" data-component-type="list" data-component-variant="interactive" class="flex flex-col gap-1">
+            <li>
+              <a href="#home" class="flex items-center gap-3 px-3 py-2.5 rounded-DEFAULT text-on-surface-muted hover:text-on-surface hover:bg-surface-secondary/50 font-label text-label-lg transition-colors duration-state-change ease-state-change">
+                <span class="material-symbols-outlined text-headline-sm">home</span>
+                <span data-design-text-token="label-lg">Home</span>
+              </a>
+            </li>
+            <li>
+              <a href="#library" class="flex items-center gap-3 px-3 py-2.5 rounded-DEFAULT text-on-surface-muted hover:text-on-surface hover:bg-surface-secondary/50 font-label text-label-lg transition-colors duration-state-change ease-state-change">
+                <span class="material-symbols-outlined text-headline-sm">library_music</span>
+                <span data-design-text-token="label-lg">Library</span>
+              </a>
+            </li>
+            <li>
+              <a href="#discover" class="flex items-center gap-3 px-3 py-2.5 rounded-DEFAULT text-on-surface-muted hover:text-on-surface hover:bg-surface-secondary/50 font-label text-label-lg transition-colors duration-state-change ease-state-change">
+                <span class="material-symbols-outlined text-headline-sm">explore</span>
+                <span data-design-text-token="label-lg">Discover</span>
+              </a>
+            </li>
+            <li>
+              <a href="#studio" class="flex items-center gap-3 px-3 py-2.5 rounded-DEFAULT text-on-surface-muted hover:text-on-surface hover:bg-surface-secondary/50 font-label text-label-lg transition-colors duration-state-change ease-state-change">
+                <span class="material-symbols-outlined text-headline-sm">tune</span>
+                <span data-design-text-token="label-lg">Studio</span>
+              </a>
+            </li>
+            <li>
+              <a href="#settings" class="flex items-center gap-3 px-3 py-2.5 rounded-DEFAULT text-on-surface-muted hover:text-on-surface hover:bg-surface-secondary/50 font-label text-label-lg transition-colors duration-state-change ease-state-change">
+                <span class="material-symbols-outlined text-headline-sm">settings</span>
+                <span data-design-text-token="label-lg">Settings</span>
+              </a>
+            </li>
+          </ul>
+        </nav>
+      </div>
+
+      <a href="#settings" class="flex items-center gap-3 p-2 rounded-DEFAULT hover:bg-surface-secondary/60 transition-colors duration-state-change ease-state-change">
+        <img src="https://lh3.googleusercontent.com/aida/ALJJyrDEILA5LqeLOBpSHbjUVsbvMIxtRWntCTv2oVonN9vpIBuLVCbj0H5rqPNLPvhGKPn11Euf6dLngDq7uNsWFszux1pbPrn3aSdxPN3GDbJaNqstqB5bjogd6qLpDPGeYHZaTSON_XD81yYmJS2ash3jBiYyIK8sZ5XtCEWS_Mxp8oHVS1hBcUR-FNFPn9_LarZZcWRYPH31TeVCPzJoZBfTwezmgcx2T0wLRJdLcLz1bZWeBrd-7RQudSE" alt="Profile avatar" class="w-9 h-9 rounded-full object-cover shrink-0" data-stitch-original-src="aea67d876ee8f140===../../images/avatar_listener.jpg">
+        <div class="min-w-0 flex flex-col">
+          <span class="font-label text-label-lg text-on-surface truncate" data-design-text-token="label-lg">Personal Library</span>
+          <span class="font-body text-label-sm text-on-surface-muted truncate" data-design-text-token="label-sm">Drive Connected</span>
+        </div>
+      </a>
+    </aside>
+
+    <!-- Center Immersive Playback Stage -->
+    <main class="flex-1 min-w-0 px-10 py-8 flex flex-col justify-between">
+      <header class="flex items-center justify-between gap-4">
+        <button type="button" class="inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-surface-elevated text-on-surface-muted hover:text-on-surface font-label text-label-md">
+          <span class="material-symbols-outlined text-title-lg">keyboard_arrow_down</span>
+          <span data-design-text-token="label-md">Minimize</span>
+        </button>
+
+        <div class="flex items-center gap-3">
+          <span class="px-3 py-1.5 rounded-full bg-surface-elevated font-mono text-mono-sm text-on-surface-muted tabular-nums" data-design-text-token="mono-sm">Google Drive • 24-bit / 48 kHz FLAC</span>
+          <button type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-electric-orange-soft text-on-electric-orange-soft font-label text-label-sm">
+            <span class="material-symbols-outlined text-title-md text-electric-orange">graphic_eq</span>
+            <span data-design-text-token="label-sm">Studio: Spatial On</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Artwork & Controls -->
+      <div class="max-w-lg w-full mx-auto flex flex-col gap-7 my-auto py-6">
+        <div class="w-full aspect-square max-w-sm mx-auto rounded-xl overflow-hidden bg-surface-elevated">
+          <img src="https://lh3.googleusercontent.com/aida/ALJJyrBzk5y_fyIzBWQzu7F8nRBBQbgld75WsMrmz5Jv-sH7d-_6CfvN6vORu2c8q7u7QyGxefDof_ZMbhw3Cd5dlDSmSFoiRx3i095Fa9p3-4gcRNZ0zJ9-LXiOmbw0tk3wOm-qt3UOYTwn0KSrjSYKffrg_9-j07tfsJdCIZOjgd7IDNmVb5gNDZ8mpYrpaumnMcyoXOdJeZnUfv3W0O4hN2tZQxHVegNGMEn_IpQL2SiXpTjzhN1_gB85u1l_xw" alt="Solaris Drift album artwork" class="w-full h-full object-cover" data-stitch-original-src="96014b5c8529b964===../../images/art_solaris_drift.jpg">
+        </div>
+
+        <div class="flex items-start justify-between gap-4">
+          <div class="min-w-0">
+            <h1 class="font-headline text-headline-lg text-on-surface truncate" data-design-text-token="headline-lg">Solaris Drift</h1>
+            <p class="font-body text-body-lg text-on-surface-muted truncate mt-0.5" data-design-text-token="body-lg">Mira Solis — Aether &amp; Pulse (2025)</p>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <button type="button" aria-label="Lyrics" class="w-10 h-10 rounded-full bg-surface-elevated text-on-surface-muted hover:text-on-surface flex items-center justify-center">
+              <span class="material-symbols-outlined text-headline-sm">lyrics</span>
+            </button>
+            <button type="button" aria-label="Favourited" class="w-10 h-10 rounded-full bg-surface-elevated text-electric-orange flex items-center justify-center">
+              <span class="material-symbols-outlined text-headline-sm" style="font-variation-settings: &#39;FILL&#39; 1;">favorite</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Scrubber -->
+        <div class="flex flex-col gap-2">
+          <div class="relative w-full h-1.5 rounded-full bg-surface-secondary">
+            <div class="w-2/5 h-full rounded-full bg-electric-orange relative">
+              <span class="w-3.5 h-3.5 rounded-full bg-electric-orange absolute right-0 top-1/2 -translate-y-1/2 translate-x-1/2"></span>
+            </div>
+          </div>
+          <div class="flex items-center justify-between">
+            <span class="font-mono text-mono-sm text-on-surface-muted tabular-nums" data-design-text-token="mono-sm">1:42</span>
+            <span class="font-mono text-mono-sm text-on-surface-muted tabular-nums" data-design-text-token="mono-sm">3:48</span>
+          </div>
+        </div>
+
+        <!-- Transport -->
+        <div class="flex items-center justify-between">
+          <button type="button" aria-label="Shuffle" class="w-10 h-10 rounded-full text-electric-orange hover:bg-surface-elevated flex items-center justify-center">
+            <span class="material-symbols-outlined text-headline-sm">shuffle</span>
+          </button>
+          <div class="flex items-center gap-6">
+            <button type="button" aria-label="Previous" class="w-11 h-11 rounded-full text-on-surface hover:bg-surface-elevated flex items-center justify-center">
+              <span class="material-symbols-outlined text-headline-lg" style="font-variation-settings: &#39;FILL&#39; 1;">skip_previous</span>
+            </button>
+            <button data-component-id="button-icon-play" data-component-type="button" data-component-variant="icon" type="button" aria-label="Pause" class="w-14 h-14 rounded-full bg-electric-orange text-on-electric-orange flex items-center justify-center hover:opacity-90">
+              <span class="material-symbols-outlined text-headline-lg" style="font-variation-settings: &#39;FILL&#39; 1;">pause</span>
+            </button>
+            <button type="button" aria-label="Next" class="w-11 h-11 rounded-full text-on-surface hover:bg-surface-elevated flex items-center justify-center">
+              <span class="material-symbols-outlined text-headline-lg" style="font-variation-settings: &#39;FILL&#39; 1;">skip_next</span>
+            </button>
+          </div>
+          <button type="button" aria-label="Repeat" class="w-10 h-10 rounded-full text-on-surface-muted hover:text-on-surface hover:bg-surface-elevated flex items-center justify-center">
+            <span class="material-symbols-outlined text-headline-sm">repeat</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Bottom Output & Volume Bar -->
+      <footer class="flex items-center justify-between gap-6">
+        <button type="button" class="inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-surface-elevated text-on-surface font-label text-label-md">
+          <span class="material-symbols-outlined text-title-lg text-electric-orange">speaker_group</span>
+          <span data-design-text-token="label-md">Studio Monitors</span>
+        </button>
+
+        <div class="flex items-center gap-3 w-48">
+          <span class="material-symbols-outlined text-title-lg text-on-surface-muted">volume_up</span>
+          <div class="flex-1 h-1.5 rounded-full bg-surface-secondary overflow-hidden">
+            <div class="w-3/4 h-full bg-on-surface rounded-full"></div>
+          </div>
+        </div>
+      </footer>
+    </main>
+
+    <!-- Persistent Right-Side Queue Panel -->
+    <aside class="w-80 shrink-0 min-h-screen bg-surface-elevated border-l border-outline-subtle/60 p-5 flex flex-col gap-5">
+      <div class="flex items-center justify-between">
+        <h2 class="font-headline text-title-lg text-on-surface" data-design-text-token="title-lg">Up Next</h2>
+        <button type="button" class="font-label text-label-md text-on-surface-muted hover:text-on-surface">
+          <span data-design-text-token="label-md">Clear</span>
+        </button>
+      </div>
+
+      <!-- Now Playing Highlight -->
+      <div class="flex flex-col gap-2">
+        <span class="font-label text-label-sm text-electric-orange uppercase tracking-wider" data-design-text-token="label-sm">Now Playing</span>
+        <div class="p-2.5 rounded-md bg-surface-secondary flex items-center gap-3">
+          <img src="https://lh3.googleusercontent.com/aida/ALJJyrBzk5y_fyIzBWQzu7F8nRBBQbgld75WsMrmz5Jv-sH7d-_6CfvN6vORu2c8q7u7QyGxefDof_ZMbhw3Cd5dlDSmSFoiRx3i095Fa9p3-4gcRNZ0zJ9-LXiOmbw0tk3wOm-qt3UOYTwn0KSrjSYKffrg_9-j07tfsJdCIZOjgd7IDNmVb5gNDZ8mpYrpaumnMcyoXOdJeZnUfv3W0O4hN2tZQxHVegNGMEn_IpQL2SiXpTjzhN1_gB85u1l_xw" alt="Solaris Drift" class="w-10 h-10 rounded-sm object-cover shrink-0" data-stitch-original-src="96014b5c8529b964===../../images/art_solaris_drift.jpg">
+          <div class="min-w-0 flex-1">
+            <div class="font-title text-body-md text-electric-orange truncate" data-design-text-token="body-md">Solaris Drift</div>
+            <div class="font-body text-label-sm text-on-surface-muted truncate" data-design-text-token="label-sm">Mira Solis • Drive</div>
+          </div>
+          <span class="material-symbols-outlined text-title-lg text-electric-orange">equalizer</span>
+        </div>
+      </div>
+
+      <!-- Queue List -->
+      <div class="flex flex-col gap-2 flex-1">
+        <span class="font-label text-label-sm text-on-surface-muted uppercase tracking-wider" data-design-text-token="label-sm">Next in Queue</span>
+        <ul class="flex flex-col gap-1">
+          <li class="p-2 rounded-md hover:bg-surface-secondary/60 flex items-center gap-3">
+            <img src="https://lh3.googleusercontent.com/aida/ALJJyrAAKUd5mnEgaiS3-4AvbhvtK0N01oFdu9UBNPkCLork_ARLla6mD1WJgzgrgd9bqtEVKz837_SHuJ3Ui0WZylm1GedVn4NCUZCzcBqVdZdtQjV2uty-SI5piXsSs3yimHl-h0UjgLlYZZ16juP9jjnByX8-9NTNMCCzjvsa3Bouj0lxxr6Mptz-DOno5Z2CMVR4ILqlsyMRrRF00dN89EJDYjlmU3bsR_RYuKGYAiGAn9j-mtOqXPa2SEYgWJHhg1vE0A" alt="Midnight Frequencies" class="w-10 h-10 rounded-sm object-cover shrink-0" data-stitch-original-src="df2e43f7599f1a11===../../images/art_midnight_frequencies.jpg">
+            <div class="min-w-0 flex-1">
+              <div class="font-title text-body-md text-on-surface truncate" data-design-text-token="body-md">Midnight Frequencies</div>
+              <div class="font-body text-label-sm text-on-surface-muted truncate" data-design-text-token="label-sm">Kaelen Vance • Drive</div>
+            </div>
+            <span class="font-mono text-mono-sm text-on-surface-muted tabular-nums" data-design-text-token="mono-sm">4:18</span>
+          </li>
+          <li class="p-2 rounded-md hover:bg-surface-secondary/60 flex items-center gap-3">
+            <img src="https://lh3.googleusercontent.com/aida/ALJJyrCO0z6idGNenB4KTZwoeEU0GeJgpW8TMikM6PDqWBIDlU5JSCiuosRwRixoqWXFwIp7hcE6smp3l9CdzIwGkb61-GbFjP-dpA-KbacU1QtZWAlauJvVHZ196erUEtf_x8k4Ty2OEzcRp_4uQNZ3VMxBhAPKQwC2rsiR7iFzilhvtXzkKYnM7SydLdQ1Pbchf17VXmspPpdY3OIqji7RpwoRVadXWomZJMck8Ihv-m4IItKu25HhU0RTNWDJ" alt="Glass Meridian" class="w-10 h-10 rounded-sm object-cover shrink-0" data-stitch-original-src="6e8d180825cb2eaa===../../images/art_echoes_glass.jpg">
+            <div class="min-w-0 flex-1">
+              <div class="font-title text-body-md text-on-surface truncate" data-design-text-token="body-md">Glass Meridian</div>
+              <div class="font-body text-label-sm text-on-surface-muted truncate" data-design-text-token="label-sm">Soren Lindqvist • Drive</div>
+            </div>
+            <span class="font-mono text-mono-sm text-on-surface-muted tabular-nums" data-design-text-token="mono-sm">3:29</span>
+          </li>
+          <li class="p-2 rounded-md hover:bg-surface-secondary/60 flex items-center gap-3">
+            <img src="https://lh3.googleusercontent.com/aida/ALJJyrCtA4s33YlGqQb_XbGsmRFxhDU2k587j67HUDdZXBlM0y0-EKwAbfsY0XKwaXHApaLqfIzDMi2acQs9pd2OcbK1fWDSpCrySbeg7FMYq2vl9y9toFnAJV-VhFuJbN4GKWMZvAj4NC9sJ6reTRKOL5HetjfCcBH_0zLWWEfUxQPpxa2UQxkq3KqIIlXeHJZ0GNEgwfEKAIWWBbzcx0VhJ6tvGr9xBOeBJOp8rxws2PxZBW8EeN6kGaT86tJfMCw" alt="Velvet Horizon" class="w-10 h-10 rounded-sm object-cover shrink-0" data-stitch-original-src="1600482b95160c10===../../images/art_velvet_horizon.jpg">
+            <div class="min-w-0 flex-1">
+              <div class="font-title text-body-md text-on-surface truncate" data-design-text-token="body-md">Velvet Horizon</div>
+              <div class="font-body text-label-sm text-on-surface-muted truncate" data-design-text-token="label-sm">Ayla &amp; The Echo • Local</div>
+            </div>
+            <span class="font-mono text-mono-sm text-on-surface-muted tabular-nums" data-design-text-token="mono-sm">3:54</span>
+          </li>
+          <li class="p-2 rounded-md hover:bg-surface-secondary/60 flex items-center gap-3">
+            <img src="https://lh3.googleusercontent.com/aida/ALJJyrBMZyIf-OaTfFVoBdkqkJcxG05xDjtM-8U3RUoWV64xICaSvM3kY1W8OtpOOCiOOsUgL4DC22Q9GDdY6pHXICs2CQFkESsDz07N4NJBtZIUqT-tmpim2Gj7BQt-Y9HboR_CdWOl308jFQNfY2d-EXX_hQ28hGwiCrHPCiV463JJh7VI8lSPIIbw1m7nJ7Xd4fbyFKZHQFtmltPmNQw_wh4daDua8MxsN9xYE_PATSYXVmZjsqvGdTkkBZ9Q3A" alt="Kinetic Pulse" class="w-10 h-10 rounded-sm object-cover shrink-0" data-stitch-original-src="6621cd9c93635d92===../../images/art_kinetic_pulse.jpg">
+            <div class="min-w-0 flex-1">
+              <div class="font-title text-body-md text-on-surface truncate" data-design-text-token="body-md">Kinetic Pulse</div>
+              <div class="font-body text-label-sm text-on-surface-muted truncate" data-design-text-token="label-sm">Nora Ash • Drive</div>
+            </div>
+            <span class="font-mono text-mono-sm text-on-surface-muted tabular-nums" data-design-text-token="mono-sm">4:12</span>
+          </li>
+          <li class="p-2 rounded-md hover:bg-surface-secondary/60 flex items-center gap-3">
+            <img src="https://lh3.googleusercontent.com/aida/ALJJyrDvRvWzeOxkLaRgy2Zx8bQaZ50zZpfJt-AP7dYzp68iTLzpPuN4OwhCNSMuxiXghB_5guZhZg9Z6EacVCTvFKuvwtDmQd9iFUEnBc0IqVTq49Sm2N7p10kW8jNRdWGnBr28zEJ_xJ5zK1RXS9eaJxFlv1CcbG5PitgM4_OYHl48gnJ4VD3Z9-72_1-iWOTmfCcCStXUscr2uofcPiy8YuiZtNepmvJjHFeCjjSffpN1hr-3xR8951slotkcjiQ" alt="Modular Study IV" class="w-10 h-10 rounded-sm object-cover shrink-0" data-stitch-original-src="b60b41a30e22d6bf===../../images/art_ambient_archive.jpg">
+            <div class="min-w-0 flex-1">
+              <div class="font-title text-body-md text-on-surface truncate" data-design-text-token="body-md">Modular Study IV</div>
+              <div class="font-body text-label-sm text-on-surface-muted truncate" data-design-text-token="label-sm">Taro Sato • Local</div>
+            </div>
+            <span class="font-mono text-mono-sm text-on-surface-muted tabular-nums" data-design-text-token="mono-sm">5:04</span>
+          </li>
+        </ul>
+      </div>
+    </aside>
+  </div>
+
+
+</body></html>
