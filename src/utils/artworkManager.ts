@@ -1,4 +1,4 @@
-import { Track } from '../types/music';
+import type { Track } from '../types/music.js';
 
 /**
  * SONORA — Personal Song Artwork Validation, Square Crop Math & Safe Asset Resolution (Phase 2.2)

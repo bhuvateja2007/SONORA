@@ -83,6 +83,13 @@ import {
   findDriveDuplicateForTrack,
   validateMusicFile,
 } from './utils/musicFileValidation';
+import {
+  fetchDriveAudioBlobChunked,
+  mergeDriveSyncTracksPreservingUserState,
+  mergeServerTracksIntoClient,
+  readClientLibrarySnapshot,
+  writeClientLibrarySnapshot,
+} from './utils/libraryPersistence';
 import { pickAdjacentDrivePrefetchIds } from './utils/playbackCache';
 import {
   dispatchNativePause,
@@ -178,9 +185,14 @@ function compactArtworkForSync(artwork: string | undefined): string | undefined 
 }
 
 export default function App() {
-  const [tracks, setTracks] = useState<Track[]>(INITIAL_TRACKS);
+  const initialClientSnapshot = useRef(readClientLibrarySnapshot()).current;
+  const [tracks, setTracks] = useState<Track[]>(() =>
+    initialClientSnapshot?.tracks?.length ? initialClientSnapshot.tracks : INITIAL_TRACKS
+  );
   const [customPlaylists, setCustomPlaylists] = useState<Playlist[]>(() =>
-    INITIAL_PLAYLISTS.filter((p) => p.id !== 'favourites')
+    initialClientSnapshot?.customPlaylists?.length
+      ? initialClientSnapshot.customPlaylists.filter((p) => p.id !== 'favourites')
+      : INITIAL_PLAYLISTS.filter((p) => p.id !== 'favourites')
   );
 
   const [activeTab, setActiveTab] = useState<NavTab>('home');
@@ -214,8 +226,9 @@ export default function App() {
     DEFAULT_APP_SOUND_SETTINGS
   );
 
-  // Google Drive Sync state — truthfully starts Not connected until real OAuth succeeds
-  const [driveSyncState, setDriveSyncState] = useState<GoogleDriveSyncState>({
+  // Google Drive Sync state — truthfully starts Not connected until real OAuth succeeds,
+  // while preserving previously confirmed folder metadata across reloads/cold starts
+  const [driveSyncState, setDriveSyncState] = useState<GoogleDriveSyncState>(() => ({
     status: 'not_connected',
     permissionScope: 'none',
     grantedScopes: [],
@@ -225,11 +238,11 @@ export default function App() {
     connectedAccountEmail: null,
     connectedAccountName: null,
     connectedAccountPicture: null,
-    selectedFolderId: 'root',
-    selectedFolderName: 'My Drive',
-    selectedFolderLocation: 'My Drive',
-    folderConfirmed: false,
-    includeSubfolders: false,
+    selectedFolderId: initialClientSnapshot?.driveFolder?.folderId || 'root',
+    selectedFolderName: initialClientSnapshot?.driveFolder?.folderName || 'My Drive',
+    selectedFolderLocation: initialClientSnapshot?.driveFolder?.folderName || 'My Drive',
+    folderConfirmed: Boolean(initialClientSnapshot?.driveFolder?.folderConfirmed),
+    includeSubfolders: Boolean(initialClientSnapshot?.driveFolder?.includeSubfolders),
     discoveredFilesCount: 0,
     newUploadsDetectedCount: 0,
     duplicatesSkippedCount: 0,
@@ -237,17 +250,46 @@ export default function App() {
     failedFilesCount: 0,
     failedFiles: [],
     pagesScanned: 0,
-    lastSyncTimestamp: null,
+    lastSyncTimestamp: initialClientSnapshot?.driveFolder?.lastSyncTimestamp ?? null,
     errorMessage: null,
     driveApiVerified: false,
     selectedFolderAccessible: false,
     firebaseAuthenticatedEmail: null,
     diagnostics: buildDriveDiagnosticSteps(),
-  });
+  }));
   const driveStatusRef = useRef<GoogleDriveSyncState['status']>('not_connected');
   useEffect(() => {
     driveStatusRef.current = driveSyncState.status;
   }, [driveSyncState.status]);
+
+  // Persist non-sensitive owner library metadata snapshot locally so tracks & folder continuity
+  // survive Vercel serverless cold starts and reloads (zero tokens, cookies, or blob URLs stored)
+  useEffect(() => {
+    if (tracks.length === 0 && customPlaylists.length === 0 && !driveSyncState.folderConfirmed) {
+      return;
+    }
+    writeClientLibrarySnapshot({
+      tracks,
+      customPlaylists,
+      driveFolder: driveSyncState.folderConfirmed
+        ? {
+            folderId: driveSyncState.selectedFolderId,
+            folderName: driveSyncState.selectedFolderName,
+            folderConfirmed: driveSyncState.folderConfirmed,
+            includeSubfolders: driveSyncState.includeSubfolders,
+            lastSyncTimestamp: driveSyncState.lastSyncTimestamp,
+          }
+        : undefined,
+    });
+  }, [
+    tracks,
+    customPlaylists,
+    driveSyncState.folderConfirmed,
+    driveSyncState.selectedFolderId,
+    driveSyncState.selectedFolderName,
+    driveSyncState.includeSubfolders,
+    driveSyncState.lastSyncTimestamp,
+  ]);
 
   // Phase 2.2: Active track ID open inside the Personal Song Artwork Editor Modal
   const [artworkEditingTrackId, setArtworkEditingTrackId] = useState<string | null>(null);
@@ -604,10 +646,12 @@ export default function App() {
       if (!res.ok) return false;
       const data = (await res.json()) as {
         ok?: boolean;
+        token?: string;
         profile?: OwnerProfileSession;
         driveSync?: GoogleDriveSyncState;
       };
       if (data.ok) {
+        if (data.token) ownerTokenRef.current = data.token;
         if (data.profile) setOwnerProfile(data.profile);
         if (data.driveSync) setDriveSyncState(data.driveSync);
         setPlaybackNotice(null);
@@ -656,16 +700,33 @@ export default function App() {
           void (async () => {
             const ownerToken = ownerTokenRef.current || (await recoverOwnerSession());
             const streamEndpoint = `/api/owner/drive-stream/${encodeURIComponent(failed.driveFileId!)}`;
-            const headers: Record<string, string> = { Range: 'bytes=0-0' };
-            if (ownerToken) headers.Authorization = `Bearer ${ownerToken}`;
+            const bearerHeaders: Record<string, string> = { Range: 'bytes=0-0' };
+            if (ownerToken) bearerHeaders.Authorization = `Bearer ${ownerToken}`;
             const gTok = getCachedGoogleAccessToken();
-            if (gTok) headers['X-Google-Access-Token'] = gTok;
+            if (gTok) bearerHeaders['X-Google-Access-Token'] = gTok;
 
             try {
-              const probe = await fetch(streamEndpoint, { headers });
-              if (probe.ok || probe.status === 206) {
-                // Auth + Drive work via fetch headers, so <audio> cookie was blocked in iframe -> switch to Blob fallback cleanly
-                driveCookieStreamBlockedRef.current = true;
+              // First verify cookie-only delivery (exact auth mechanism used by native <audio>)
+              const cookieProbe = await fetch(streamEndpoint, {
+                headers: { Range: 'bytes=0-0' },
+              });
+
+              let probe = cookieProbe;
+              if (cookieProbe.status === 401 && ownerToken) {
+                const bearerProbe = await fetch(streamEndpoint, { headers: bearerHeaders });
+                if (bearerProbe.ok || bearerProbe.status === 206) {
+                  // Cookie was blocked (e.g. strict third-party iframe), whereas Bearer Range works
+                  driveCookieStreamBlockedRef.current = true;
+                  forceBlobFallbackTrackIdsRef.current.add(trackId);
+                  const clearedTrack: Track = { ...failed, audioUrl: undefined };
+                  setTracks((prev) => prev.map((t) => (t.id === trackId ? clearedTrack : t)));
+                  void resolveAndPlayTrackRef.current?.(clearedTrack, currentTimeRef.current);
+                  return;
+                }
+                probe = bearerProbe;
+              } else if (cookieProbe.ok || cookieProbe.status === 206) {
+                // Cookie streaming works; fall back to chunked Blob strictly for this single track
+                // (never poison driveCookieStreamBlockedRef for the rest of the session)
                 forceBlobFallbackTrackIdsRef.current.add(trackId);
                 const clearedTrack: Track = { ...failed, audioUrl: undefined };
                 setTracks((prev) => prev.map((t) => (t.id === trackId ? clearedTrack : t)));
@@ -866,10 +927,8 @@ export default function App() {
           soundSettings?: AppSoundSettings;
         };
         if (mounted && data.authenticated && data.token && data.profile) {
-          if (!ownerTokenRef.current) {
-            ownerTokenRef.current = data.token;
-          }
-          const activeToken = ownerTokenRef.current;
+          ownerTokenRef.current = data.token;
+          const activeToken = data.token;
           setOwnerProfile((prev) =>
             prev?.driveConnected && !data.profile?.driveConnected ? prev : data.profile!
           );
@@ -923,39 +982,18 @@ export default function App() {
             };
             if (mounted) {
               if (Array.isArray(lData.tracks) && lData.tracks.length > 0) {
-                setTracks((prev) => {
-                  const merged = [...prev];
-                  for (const serverTrack of lData.tracks!) {
-                    const existingIdx = merged.findIndex(
-                      (m) =>
-                        m.id === serverTrack.id ||
-                        (serverTrack.driveFileId && m.driveFileId === serverTrack.driveFileId) ||
-                        (serverTrack.localFileId && m.localFileId === serverTrack.localFileId)
-                    );
-                    if (existingIdx >= 0) {
-                      const existing = merged[existingIdx];
-                      const warmedOfflineUrl = offlineBlobUrlCacheRef.current.get(existing.id);
-                      merged[existingIdx] = {
-                        ...existing,
-                        ...serverTrack,
-                        audioUrl: warmedOfflineUrl || existing.audioUrl || serverTrack.audioUrl,
-                      };
-                    } else if (!isDuplicateTrack(merged, serverTrack)) {
-                      const warmedOfflineUrl = offlineBlobUrlCacheRef.current.get(serverTrack.id);
-                      merged.push(
-                        warmedOfflineUrl
-                          ? { ...serverTrack, audioUrl: warmedOfflineUrl }
-                          : serverTrack
-                      );
-                    }
-                  }
-                  return merged;
-                });
-              }
-              if (Array.isArray(lData.playlists)) {
-                setCustomPlaylists(
-                  lData.playlists.filter((p) => p.id !== 'favourites')
+                setTracks((prev) =>
+                  mergeServerTracksIntoClient(prev, lData.tracks!, offlineBlobUrlCacheRef.current)
                 );
+              } else if (tracksRef.current.length > 0) {
+                // Serverless cold start returned empty memory store: re-hydrate server store non-destructively
+                void syncLibraryToServer(tracksRef.current, customPlaylistsRef.current);
+              }
+              if (Array.isArray(lData.playlists) && lData.playlists.length > 0) {
+                setCustomPlaylists((prev) => {
+                  const incoming = lData.playlists!.filter((p) => p.id !== 'favourites');
+                  return incoming.length > 0 ? incoming : prev;
+                });
               }
               if (lData.driveSync) {
                 setDriveSyncState((prev) => mergeDriveSyncSafely(prev, lData.driveSync!));
@@ -1082,29 +1120,32 @@ export default function App() {
         if (googleToken) headers['X-Google-Access-Token'] = googleToken;
 
         try {
-          let res = await fetch(
-            `/api/owner/drive-stream/${encodeURIComponent(target.driveFileId)}`,
-            { headers }
-          );
-          if (res.status === 401) {
-            const errPayload = (await res
-              .clone()
-              .json()
-              .catch(() => ({}))) as { code?: string; errorCode?: string };
-            if (errPayload.code === 'OWNER_SESSION_EXPIRED' || errPayload.errorCode === 'OWNER_SESSION_EXPIRED') {
-              const recovered = await recoverOwnerSession();
-              if (recovered) {
-                headers.Authorization = `Bearer ${recovered}`;
-                res = await fetch(
-                  `/api/owner/drive-stream/${encodeURIComponent(target.driveFileId)}`,
-                  { headers }
-                );
-              }
+          const streamUrl = `/api/owner/drive-stream/${encodeURIComponent(target.driveFileId)}`;
+          let chunkRes = await fetchDriveAudioBlobChunked({
+            streamUrl,
+            headers,
+            fallbackMimeType: target.mimeType || 'audio/mpeg',
+            expectedSizeBytes: target.fileSizeBytes,
+          });
+          if (
+            !chunkRes.ok &&
+            chunkRes.status === 401 &&
+            (chunkRes.errorBody?.code === 'OWNER_SESSION_EXPIRED' ||
+              chunkRes.errorBody?.errorCode === 'OWNER_SESSION_EXPIRED')
+          ) {
+            const recovered = await recoverOwnerSession();
+            if (recovered) {
+              headers.Authorization = `Bearer ${recovered}`;
+              chunkRes = await fetchDriveAudioBlobChunked({
+                streamUrl,
+                headers,
+                fallbackMimeType: target.mimeType || 'audio/mpeg',
+                expectedSizeBytes: target.fileSizeBytes,
+              });
             }
           }
-          if (!res.ok) return;
-          const blob = await res.blob();
-          triggerBrowserDownload(blob, safeFilename);
+          if (!chunkRes.ok || !chunkRes.blob) return;
+          triggerBrowserDownload(chunkRes.blob, safeFilename);
         } catch {
           // Non-fatal download failure
         }
@@ -1353,37 +1394,36 @@ export default function App() {
                 return hdrs;
               };
 
-              let res = await fetch(streamEndpoint, {
+              let chunkRes = await fetchDriveAudioBlobChunked({
+                streamUrl: streamEndpoint,
                 headers: buildHeaders(ownerToken),
+                fallbackMimeType: track.mimeType || 'audio/mpeg',
+                expectedSizeBytes: track.fileSizeBytes,
                 signal: controller.signal,
               });
 
-              if (res.status === 401) {
-                const errBody = (await res
-                  .clone()
-                  .json()
-                  .catch(() => ({}))) as { code?: string; errorCode?: string };
-                if (
-                  errBody.code === 'OWNER_SESSION_EXPIRED' ||
-                  errBody.errorCode === 'OWNER_SESSION_EXPIRED'
-                ) {
-                  const recoveredToken = await recoverOwnerSession();
-                  if (recoveredToken) {
-                    res = await fetch(streamEndpoint, {
-                      headers: buildHeaders(recoveredToken),
-                      signal: controller.signal,
-                    });
-                  }
+              if (
+                !chunkRes.ok &&
+                chunkRes.status === 401 &&
+                (chunkRes.errorBody?.code === 'OWNER_SESSION_EXPIRED' ||
+                  chunkRes.errorBody?.errorCode === 'OWNER_SESSION_EXPIRED')
+              ) {
+                const recoveredToken = await recoverOwnerSession();
+                if (recoveredToken) {
+                  chunkRes = await fetchDriveAudioBlobChunked({
+                    streamUrl: streamEndpoint,
+                    headers: buildHeaders(recoveredToken),
+                    fallbackMimeType: track.mimeType || 'audio/mpeg',
+                    expectedSizeBytes: track.fileSizeBytes,
+                    signal: controller.signal,
+                  });
                 }
               }
 
               if (requestId !== playRequestSeqRef.current) return;
 
-              if (res.status === 401) {
-                const errBody = (await res
-                  .clone()
-                  .json()
-                  .catch(() => ({}))) as { code?: string; error?: string };
+              if (!chunkRes.ok && chunkRes.status === 401) {
+                const errBody = chunkRes.errorBody || {};
                 clearCachedGoogleAccessToken();
                 setDriveSyncState((prev) => ({
                   ...prev,
@@ -1410,7 +1450,7 @@ export default function App() {
                 return;
               }
 
-              if (res.status === 404) {
+              if (!chunkRes.ok && chunkRes.status === 404) {
                 setTracks((prev) =>
                   prev.map((t) => (t.id === track.id ? { ...t, sourceMissing: true } : t))
                 );
@@ -1426,27 +1466,21 @@ export default function App() {
                 return;
               }
 
-              if (!res.ok && res.status !== 206) {
+              if (!chunkRes.ok || !chunkRes.blob) {
                 setIsPlaying(false);
                 setPlaybackNotice({
                   type: 'network_error',
                   trackId: track.id,
                   trackTitle: track.title,
                   formatLabel: track.format,
-                  message: `Failed to stream original file from Google Drive (HTTP ${res.status}).`,
+                  message: `Failed to stream original file from Google Drive (HTTP ${chunkRes.status}).`,
                 });
                 return;
               }
 
-              const audioArrayBuffer = await res.arrayBuffer();
               if (requestId !== playRequestSeqRef.current) return;
 
-              const resolvedMimeType =
-                (res.headers.get('content-type') || track.mimeType || 'audio/mpeg')
-                  .split(';')[0]
-                  .trim() || 'audio/mpeg';
-              const audioBlob = new Blob([audioArrayBuffer], { type: resolvedMimeType });
-              const blobUrl = URL.createObjectURL(audioBlob);
+              const blobUrl = URL.createObjectURL(chunkRes.blob);
 
               while (driveBlobUrlCacheRef.current.size >= MAX_IN_MEMORY_DRIVE_BLOBS) {
                 const oldestKey = driveBlobUrlCacheRef.current.keys().next().value;
@@ -2276,12 +2310,47 @@ export default function App() {
         headers['X-Google-Access-Token'] = cachedGoogleToken;
       }
 
-      const res = await fetch(
-        `/api/owner/drive-stream/${encodeURIComponent(target.driveFileId)}`,
-        { headers }
-      );
+      let lastReportedPct = 0;
+      const streamUrl = `/api/owner/drive-stream/${encodeURIComponent(target.driveFileId)}`;
+      let chunkRes = await fetchDriveAudioBlobChunked({
+        streamUrl,
+        headers,
+        fallbackMimeType: target.mimeType || 'audio/flac',
+        expectedSizeBytes: target.fileSizeBytes,
+        onProgress: (_received, _total, pct) => {
+          const clampedPct = Math.min(99, pct);
+          if (clampedPct - lastReportedPct >= 5 || clampedPct === 99) {
+            lastReportedPct = clampedPct;
+            setTracks((prev) =>
+              prev.map((t) =>
+                t.id === trackId
+                  ? { ...t, offlineStatus: 'downloading', offlineProgress: clampedPct }
+                  : t
+              )
+            );
+          }
+        },
+      });
 
-      if (res.status === 401) {
+      if (
+        !chunkRes.ok &&
+        chunkRes.status === 401 &&
+        (chunkRes.errorBody?.code === 'OWNER_SESSION_EXPIRED' ||
+          chunkRes.errorBody?.errorCode === 'OWNER_SESSION_EXPIRED')
+      ) {
+        const recovered = await recoverOwnerSession();
+        if (recovered) {
+          headers.Authorization = `Bearer ${recovered}`;
+          chunkRes = await fetchDriveAudioBlobChunked({
+            streamUrl,
+            headers,
+            fallbackMimeType: target.mimeType || 'audio/flac',
+            expectedSizeBytes: target.fileSizeBytes,
+          });
+        }
+      }
+
+      if (!chunkRes.ok && chunkRes.status === 401) {
         clearCachedGoogleAccessToken();
         setDriveSyncState((prev) => ({
           ...prev,
@@ -2305,7 +2374,7 @@ export default function App() {
         return;
       }
 
-      if (res.status === 404) {
+      if (!chunkRes.ok && chunkRes.status === 404) {
         setTracks((prev) =>
           prev.map((t) =>
             t.id === trackId
@@ -2323,7 +2392,7 @@ export default function App() {
         return;
       }
 
-      if (!res.ok) {
+      if (!chunkRes.ok || !chunkRes.blob) {
         setTracks((prev) =>
           prev.map((t) =>
             t.id === trackId
@@ -2332,7 +2401,7 @@ export default function App() {
                   isOffline: false,
                   offlineStatus: 'download_failed',
                   offlineProgress: undefined,
-                  offlineError: `Google Drive download failed (HTTP ${res.status}).`,
+                  offlineError: `Google Drive download failed (HTTP ${chunkRes.status}).`,
                 }
               : t
           )
@@ -2340,42 +2409,7 @@ export default function App() {
         return;
       }
 
-      const contentLengthHeader = res.headers.get('content-length');
-      const expectedTotal =
-        (contentLengthHeader ? Number(contentLengthHeader) : 0) || target.fileSizeBytes || 0;
-      const mimeType = target.mimeType || res.headers.get('content-type') || 'audio/flac';
-
-      let downloadedBlob: Blob;
-      if (res.body && typeof res.body.getReader === 'function') {
-        const reader = res.body.getReader();
-        const chunks: BlobPart[] = [];
-        let receivedBytes = 0;
-        let lastReportedPct = 0;
-
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (value) {
-            chunks.push(value);
-            receivedBytes += value.byteLength;
-            if (expectedTotal > 0) {
-              const pct = Math.min(99, Math.round((receivedBytes / expectedTotal) * 100));
-              if (pct - lastReportedPct >= 5 || pct === 99) {
-                lastReportedPct = pct;
-                setTracks((prev) =>
-                  prev.map((t) =>
-                    t.id === trackId ? { ...t, offlineStatus: 'downloading', offlineProgress: pct } : t
-                  )
-                );
-              }
-            }
-          }
-        }
-        downloadedBlob = new Blob(chunks, { type: mimeType });
-      } else {
-        downloadedBlob = await res.blob();
-      }
-
+      const downloadedBlob = chunkRes.blob;
       const saveRes = await saveTrackToOfflineDb(target, downloadedBlob);
       if (!saveRes.ok) {
         setTracks((prev) =>
@@ -2866,6 +2900,7 @@ export default function App() {
   };
 
   // Phase 2.2: Real Google OAuth Connection via Firebase Auth + Step-by-Step Safe Diagnostics + Server Drive API v3 Verification
+  // Also establishes a verified owner session in one step when ownerToken is absent (cold production load).
   const handleConnectGoogleDrive = async (options?: {
     forceAccountSelect?: boolean;
     forceConsent?: boolean;
@@ -2874,12 +2909,6 @@ export default function App() {
     let ownerToken = ownerTokenRef.current;
     if (!ownerToken) {
       ownerToken = await recoverOwnerSession();
-    }
-    if (!ownerToken) {
-      return {
-        ok: false,
-        message: 'Owner session required before connecting Google Drive.',
-      };
     }
 
     const steps: DriveAuthDiagnosticStep[] = buildDriveDiagnosticSteps();
@@ -2961,6 +2990,51 @@ export default function App() {
       updateStep(3, 'ok', `Selected Google account ${signInResult.email}.`);
       updateStep(4, 'ok', 'Firebase authentication succeeded.');
       updateStep(5, 'ok', 'Google OAuth access token received in memory.');
+
+      // If no server owner session existed yet, establish it strictly through /api/auth/verify first
+      let justVerifiedOwner = false;
+      if (!ownerToken) {
+        const fbIdToken = await getFirebaseIdTokenSafe(true);
+        const verifyRes = await fetch('/api/auth/verify', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Sonora-Client': 'sonora-web-v1',
+          },
+          body: JSON.stringify({
+            email: signInResult.email,
+            googleAccessToken: signInResult.accessToken,
+            ...(fbIdToken ? { firebaseIdToken: fbIdToken } : {}),
+          }),
+        });
+        const verifyData = (await verifyRes.json()) as {
+          authenticated?: boolean;
+          token?: string;
+          profile?: OwnerProfileSession;
+          driveSync?: GoogleDriveSyncState;
+          error?: string;
+        };
+        if (!verifyRes.ok || !verifyData.authenticated || !verifyData.token || !verifyData.profile) {
+          const rejectMsg =
+            verifyData.error ||
+            'Unauthorized Google account rejected by SONORA single-owner allowlist.';
+          updateStep(6, 'failed', rejectMsg);
+          setDriveSyncState((prev) => ({
+            ...prev,
+            status: 'connection_failed',
+            driveApiVerified: false,
+            firebaseAuthenticatedEmail: signInResult.email,
+            errorMessage: rejectMsg,
+            diagnostics: [...steps],
+          }));
+          return { ok: false, message: rejectMsg };
+        }
+        ownerToken = verifyData.token;
+        ownerTokenRef.current = verifyData.token;
+        setOwnerProfile(verifyData.profile);
+        justVerifiedOwner = true;
+      }
+
       updateStep(8, 'in_progress', 'Sending authorized verification request to /api/owner/drive-connect.');
 
       setDriveSyncState((prev) => ({
@@ -2986,8 +3060,10 @@ export default function App() {
       let res = await postDriveConnect(ownerToken);
       let data = (await res.json()) as {
         ok?: boolean;
+        token?: string;
         profile?: OwnerProfileSession;
         driveSync?: GoogleDriveSyncState;
+        tracks?: Track[];
         diagnostics?: DriveAuthDiagnosticStep[];
         error?: string;
         code?: string;
@@ -3034,7 +3110,16 @@ export default function App() {
         };
       }
 
+      // Always refresh the active sealed session token so Drive credentials survive cold starts
+      if (data.token) {
+        ownerTokenRef.current = data.token;
+      }
       if (data.profile) setOwnerProfile(data.profile);
+      if (Array.isArray(data.tracks) && data.tracks.length > 0) {
+        setTracks((prev) =>
+          mergeServerTracksIntoClient(prev, data.tracks!, offlineBlobUrlCacheRef.current)
+        );
+      }
       if (data.driveSync) {
         setDriveSyncState({
           ...data.driveSync,
@@ -3044,6 +3129,46 @@ export default function App() {
       }
       setPlaybackNotice(null);
       audioEngine.playNotificationSound();
+
+      if (justVerifiedOwner && ownerTokenRef.current) {
+        void syncAnalyticsFromServer(selectedAnalyticsPeriod, ownerTokenRef.current);
+      }
+
+      // If library has no Drive tracks yet (e.g. fresh production cold start), auto-sync confirmed folder
+      // or locate the owner's MUSIC folder automatically when Drive read permission is granted.
+      const existingDriveCount =
+        tracksRef.current.filter((t) => t.source === 'Google Drive').length +
+        (Array.isArray(data.tracks) ? data.tracks.filter((t) => t.source === 'Google Drive').length : 0);
+      if (existingDriveCount === 0 && data.driveSync?.canReadDrive) {
+        if (data.driveSync.folderConfirmed && data.driveSync.selectedFolderId) {
+          void handleSyncDriveFolder({
+            folderId: data.driveSync.selectedFolderId,
+            folderName: data.driveSync.selectedFolderName,
+            includeSubfolders: data.driveSync.includeSubfolders,
+          });
+        } else {
+          void (async () => {
+            const rootBrowse = await handleBrowseDriveFolders('root');
+            const musicFolder = rootBrowse.folders.find(
+              (f) => f.name.trim().toLowerCase() === 'music'
+            );
+            if (musicFolder) {
+              const confirmRes = await handleConfirmDriveFolder(
+                musicFolder.id,
+                `My Drive / ${musicFolder.name}`,
+                true
+              );
+              if (confirmRes.ok) {
+                await handleSyncDriveFolder({
+                  folderId: musicFolder.id,
+                  folderName: `My Drive / ${musicFolder.name}`,
+                  includeSubfolders: true,
+                });
+              }
+            }
+          })();
+        }
+      }
 
       const scopeSummary = data.driveSync?.canUploadToDrive
         ? 'read-only discovery (drive.readonly) + scoped music upload (drive.file)'
@@ -3776,6 +3901,7 @@ export default function App() {
       let res = await postConfirm(ownerToken);
       let data = (await res.json()) as {
         ok?: boolean;
+        token?: string;
         profile?: OwnerProfileSession;
         driveSync?: GoogleDriveSyncState;
         error?: string;
@@ -3798,6 +3924,7 @@ export default function App() {
           message: data.error || 'Failed to confirm selected Google Drive folder.',
         };
       }
+      if (data.token) ownerTokenRef.current = data.token;
       if (data.profile) setOwnerProfile(data.profile);
       if (data.driveSync) setDriveSyncState(data.driveSync);
       return {
@@ -3865,6 +3992,7 @@ export default function App() {
 
       let data = (await res.json()) as {
         ok?: boolean;
+        token?: string;
         totalDiscovered?: number;
         newUploadsDetected?: number;
         duplicatesSkipped?: number;
@@ -3917,6 +4045,9 @@ export default function App() {
         };
       }
 
+      if (data.token) {
+        ownerTokenRef.current = data.token;
+      }
       if (data.driveSync) {
         setDriveSyncState(data.driveSync);
       }
@@ -3934,21 +4065,7 @@ export default function App() {
       );
 
       if (Array.isArray(data.tracks)) {
-        setTracks((prev) => {
-          // Preserve local tracks and in-memory Blob URLs for already-loaded Drive tracks
-          const localTracks = prev.filter((t) => t.source !== 'Google Drive');
-          const prevDriveMap = new Map<string, Track>();
-          for (const t of prev) {
-            if (t.source === 'Google Drive') prevDriveMap.set(t.id, t);
-          }
-          const reconciledDriveTracks = data.tracks!
-            .filter((t) => t.source === 'Google Drive')
-            .map((dt) => {
-              const existing = prevDriveMap.get(dt.id);
-              return existing?.audioUrl ? { ...dt, audioUrl: existing.audioUrl } : dt;
-            });
-          return [...reconciledDriveTracks, ...localTracks];
-        });
+        setTracks((prev) => mergeDriveSyncTracksPreservingUserState(prev, data.tracks!));
       }
 
       audioEngine.playNotificationSound();
@@ -4020,7 +4137,48 @@ export default function App() {
       if (data.driveSync) {
         setDriveSyncState(data.driveSync);
       }
-      await syncAnalyticsFromServer(selectedAnalyticsPeriod, data.token);
+      const verifiedToken = data.token;
+      const [, notifRes, libRes] = await Promise.all([
+        syncAnalyticsFromServer(selectedAnalyticsPeriod, verifiedToken),
+        fetch('/api/owner/notifications', {
+          headers: { Authorization: `Bearer ${verifiedToken}` },
+        }).catch(() => null),
+        fetch('/api/owner/library', {
+          headers: { Authorization: `Bearer ${verifiedToken}` },
+        }).catch(() => null),
+      ]);
+      if (notifRes?.ok) {
+        const nData = (await notifRes.json()) as { notifications?: SonoraNotification[] };
+        if (Array.isArray(nData.notifications)) {
+          setNotifications(nData.notifications);
+        }
+      }
+      if (libRes?.ok) {
+        const lData = (await libRes.json()) as {
+          tracks?: Track[];
+          playlists?: Playlist[];
+          driveSync?: GoogleDriveSyncState;
+          soundSettings?: AppSoundSettings;
+        };
+        if (Array.isArray(lData.tracks) && lData.tracks.length > 0) {
+          setTracks((prev) =>
+            mergeServerTracksIntoClient(prev, lData.tracks!, offlineBlobUrlCacheRef.current)
+          );
+        }
+        if (Array.isArray(lData.playlists) && lData.playlists.length > 0) {
+          setCustomPlaylists((prev) => {
+            const incoming = lData.playlists!.filter((p) => p.id !== 'favourites');
+            return incoming.length > 0 ? incoming : prev;
+          });
+        }
+        if (lData.driveSync) {
+          setDriveSyncState(lData.driveSync);
+        }
+        if (lData.soundSettings) {
+          setSoundSettings(lData.soundSettings);
+          audioEngine.updateSoundSettings(lData.soundSettings);
+        }
+      }
       return { ok: true };
     } catch {
       return { ok: false, error: 'Failed to reach authentication server.' };
@@ -4100,9 +4258,11 @@ export default function App() {
         });
         if (res.ok) {
           const data = (await res.json()) as {
+            token?: string;
             profile?: OwnerProfileSession;
             driveSync?: GoogleDriveSyncState;
           };
+          if (data.token) ownerTokenRef.current = data.token;
           if (data.profile) setOwnerProfile(data.profile);
           if (data.driveSync) setDriveSyncState(data.driveSync);
         }
@@ -4561,6 +4721,7 @@ export default function App() {
                   }
                 }}
                 onVerifyOwner={handleVerifyOwner}
+                onGoogleOwnerSignIn={() => handleConnectGoogleDrive()}
                 onClaimPasscode={handleClaimPasscode}
                 onLogout={handleLogoutOwner}
                 onRevokeGoogle={handleRevokeGoogle}

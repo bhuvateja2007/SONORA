@@ -1,4 +1,4 @@
-import { EQBand, EQPreset, OutputDevice, Playlist, Track } from '../types/music';
+import type { EQBand, EQPreset, OutputDevice, Playlist, Track } from '../types/music.js';
 
 function createAlbumArtSvgDataUri(options: {
   bgStart: string;

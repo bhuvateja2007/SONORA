@@ -1,4 +1,4 @@
-import { ListeningSessionRecord, PlaybackTelemetryEvent, SourceType } from '../types/music';
+import type { ListeningSessionRecord, PlaybackTelemetryEvent, SourceType } from '../types/music.js';
 
 /**
  * Pure, deterministic listening history & monthly analytics engine.

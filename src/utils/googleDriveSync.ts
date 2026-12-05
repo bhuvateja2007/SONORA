@@ -1,11 +1,11 @@
-import { PRESERVED_ARTWORK_PRESETS } from '../data/catalog';
-import {
+import { PRESERVED_ARTWORK_PRESETS } from '../data/catalog.js';
+import type {
   DriveFailedFileRecord,
   GoogleDriveFolderEntry,
   GoogleDriveStatus,
   Track,
-} from '../types/music';
-import { isDuplicateTrack } from './localMusicEngine';
+} from '../types/music.js';
+import { isDuplicateTrack } from './localMusicEngine.js';
 
 /**
  * SONORA — Real Google Drive API v3 Folder Browser, Paginated Discovery & Sync Engine (Phase 2)
@@ -130,7 +130,7 @@ export function sanitizeDiagnosticDetail(detail: string): string {
     .slice(0, 260);
 }
 
-export function buildDriveDiagnosticSteps(): import('../types/music').DriveAuthDiagnosticStep[] {
+export function buildDriveDiagnosticSteps(): import('../types/music.js').DriveAuthDiagnosticStep[] {
   const now = Date.now();
   return [
     { step: 1, label: 'Sign-in initiated', status: 'pending', detail: 'Waiting for owner action.', timestamp: now },

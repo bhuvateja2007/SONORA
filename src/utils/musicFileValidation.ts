@@ -1,4 +1,4 @@
-import { Track } from '../types/music';
+import type { Track } from '../types/music.js';
 
 /**
  * SONORA — Strict Music-Only Validation, Deterministic Local Identifiers & Duplicate Detection (Phase 2.1)

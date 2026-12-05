@@ -1,4 +1,4 @@
-import { Track } from '../types/music';
+import type { Track } from '../types/music.js';
 
 /**
  * SONORA — Bounded In-Memory Head-Chunk & Byte-Range Cache for Rapid Streaming Startup
@@ -73,6 +73,83 @@ export function parseContentRangeTotal(contentRange: string | null | undefined):
   if (!rawTotal || rawTotal === '*') return 0;
   const parsed = Number(rawTotal);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+export const DEFAULT_INITIAL_RANGE_BYTES = 1024 * 1024; // 1 MB fast initial start window (<1s TTFB + audio headers)
+export const DEFAULT_SERVERLESS_MAX_RANGE_BYTES = 2 * 1024 * 1024; // 2 MB per chunk (well below Vercel 4.5 MB cap)
+
+/**
+ * Normalizes and bounds incoming HTTP Range headers before forwarding to Google Drive API v3.
+ * - For open-ended `Range: bytes=0-` (sent by HTMLAudioElement on track start), clamps the upstream
+ *   fetch to a fast 1 MB window so playback begins immediately instead of waiting on a 30+ MB file.
+ * - For subsequent open-ended or oversized ranges on serverless runtimes, clamps to 2 MB per 206 slice
+ *   so responses never hit Vercel's 4.5 MB serverless body limit while browsers seamlessly request the next chunk.
+ */
+export function clampDriveRangeHeader(options: {
+  rangeHeader: string | undefined;
+  knownTotalSize?: number | null;
+  isServerless?: boolean;
+  initialChunkBytes?: number;
+  maxChunkBytes?: number;
+}): { upstreamRange: string | undefined; wasClamped: boolean } {
+  const {
+    rangeHeader,
+    knownTotalSize,
+    isServerless = false,
+    initialChunkBytes = DEFAULT_INITIAL_RANGE_BYTES,
+    maxChunkBytes = DEFAULT_SERVERLESS_MAX_RANGE_BYTES,
+  } = options;
+
+  if (!rangeHeader || !rangeHeader.trim().toLowerCase().startsWith('bytes=')) {
+    return { upstreamRange: undefined, wasClamped: false };
+  }
+
+  const parsed = parseByteRangeHeader(rangeHeader, knownTotalSize);
+  if (!parsed) {
+    return { upstreamRange: rangeHeader.trim(), wasClamped: false };
+  }
+
+  if (parsed.isSuffix) {
+    if (isServerless && parsed.end !== null) {
+      const length = parsed.end - parsed.start + 1;
+      if (length > maxChunkBytes) {
+        const clampedStart = Math.max(0, parsed.end - maxChunkBytes + 1);
+        return { upstreamRange: `bytes=${clampedStart}-${parsed.end}`, wasClamped: true };
+      }
+    }
+    return { upstreamRange: rangeHeader.trim(), wasClamped: false };
+  }
+
+  const hasKnownTotal =
+    typeof knownTotalSize === 'number' && Number.isFinite(knownTotalSize) && knownTotalSize > 0;
+  const maxByteIdx = hasKnownTotal ? knownTotalSize - 1 : null;
+
+  // Open-ended range (e.g. `bytes=0-` or `bytes=1048576-`)
+  if (parsed.end === null) {
+    const windowSize = parsed.start === 0 ? initialChunkBytes : maxChunkBytes;
+    if (parsed.start === 0 || isServerless) {
+      let targetEnd = parsed.start + windowSize - 1;
+      if (maxByteIdx !== null) {
+        targetEnd = Math.min(targetEnd, maxByteIdx);
+      }
+      if (targetEnd >= parsed.start) {
+        return { upstreamRange: `bytes=${parsed.start}-${targetEnd}`, wasClamped: true };
+      }
+    }
+    return { upstreamRange: rangeHeader.trim(), wasClamped: false };
+  }
+
+  // Explicitly bounded range: only clamp if it exceeds serverless chunk cap
+  const requestedLen = parsed.end - parsed.start + 1;
+  if (isServerless && requestedLen > maxChunkBytes) {
+    let targetEnd = parsed.start + maxChunkBytes - 1;
+    if (maxByteIdx !== null) {
+      targetEnd = Math.min(targetEnd, maxByteIdx);
+    }
+    return { upstreamRange: `bytes=${parsed.start}-${targetEnd}`, wasClamped: true };
+  }
+
+  return { upstreamRange: `bytes=${parsed.start}-${parsed.end}`, wasClamped: false };
 }
 
 export class DriveHeadChunkCache {

@@ -1,6 +1,6 @@
-import { PRESERVED_ARTWORK_PRESETS, STITCH_IMAGES } from '../data/catalog';
-import { Track } from '../types/music';
-import { computeStableLocalFileId, validateMusicFile } from './musicFileValidation';
+import { PRESERVED_ARTWORK_PRESETS, STITCH_IMAGES } from '../data/catalog.js';
+import type { Track } from '../types/music.js';
+import { computeStableLocalFileId, validateMusicFile } from './musicFileValidation.js';
 
 /**
  * SONORA — Real Local Audio Metadata Extraction, Duplicate Detection & Offline IndexedDB Engine

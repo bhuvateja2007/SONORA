@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { GoogleDriveStatus } from '../types/music';
+import type { GoogleDriveStatus } from '../types/music.js';
 
 /**
  * SONORA — Stateless Encrypted Owner Session Cookie & Firebase RS256 ID Token Verification
@@ -29,6 +29,10 @@ export interface SealedOwnerSessionData {
   googleAccountName: string | null;
   googleAccountPicture: string | null;
   driveStatus: GoogleDriveStatus;
+  selectedDriveFolderId?: string;
+  selectedDriveFolderName?: string;
+  selectedDriveFolderConfirmed?: boolean;
+  includeDriveSubfolders?: boolean;
   createdAt: number;
   expiresAt: number;
 }

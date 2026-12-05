@@ -1,8 +1,57 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import express, { NextFunction, Request, Response } from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import {
+  applyPlaybackTelemetryEvent,
+  computeMonthlyDashboardStats,
+} from './src/utils/listeningAnalytics.js';
+import {
+  clampDriveRangeHeader,
+  DriveHeadChunkCache,
+  parseByteRangeHeader,
+  parseContentRangeTotal,
+} from './src/utils/playbackCache.js';
+import {
+  resolveRuntimeSessionSecret,
+  sealOwnerSession,
+  type SealedOwnerSessionData,
+  unsealOwnerSession,
+  verifyFirebaseIdToken,
+} from './src/utils/sessionCrypto.js';
+import {
+  discoverDriveAudioFilesFromFolder,
+  type DriveApiHttpError,
+  explainDriveScopeCapability,
+  isValidDriveId,
+  listDriveFolders,
+  mapDriveFileToTrack,
+  sanitizeDiagnosticDetail,
+} from './src/utils/googleDriveSync.js';
+import { validateMusicFile } from './src/utils/musicFileValidation.js';
+import {
+  isValidArtworkId,
+  isValidTrackIdForArtwork,
+  parseAndValidateImageDataUrl,
+  type SupportedArtworkMime,
+} from './src/utils/artworkManager.js';
+import type {
+  AppSoundSettings,
+  DriveAuthDiagnosticStep,
+  DriveFailedFileRecord,
+  GoogleDriveStatus,
+  GoogleDriveSyncState,
+  ListeningSessionRecord,
+  PlaybackEventType,
+  PlaybackTelemetryEvent,
+  Playlist,
+  SonoraNotification,
+  SourceType,
+  Track,
+} from './src/types/music.js';
+import { INITIAL_PLAYLISTS, PRESERVED_ARTWORK_PRESETS } from './src/data/catalog.js';
 
 function loadFirebaseConfig(): { projectId?: string; oAuthClientId?: string } {
   const candidates = [
@@ -25,54 +74,6 @@ function loadFirebaseConfig(): { projectId?: string; oAuthClientId?: string } {
 }
 
 const firebaseConfig = loadFirebaseConfig();
-import {
-  applyPlaybackTelemetryEvent,
-  computeMonthlyDashboardStats,
-} from './src/utils/listeningAnalytics';
-import {
-  DriveHeadChunkCache,
-  parseByteRangeHeader,
-  parseContentRangeTotal,
-} from './src/utils/playbackCache';
-import {
-  resolveRuntimeSessionSecret,
-  sealOwnerSession,
-  SealedOwnerSessionData,
-  unsealOwnerSession,
-  verifyFirebaseIdToken,
-} from './src/utils/sessionCrypto';
-import { Readable } from 'node:stream';
-import {
-  discoverDriveAudioFilesFromFolder,
-  DriveApiHttpError,
-  explainDriveScopeCapability,
-  isValidDriveId,
-  listDriveFolders,
-  mapDriveFileToTrack,
-  sanitizeDiagnosticDetail,
-} from './src/utils/googleDriveSync';
-import { validateMusicFile } from './src/utils/musicFileValidation';
-import {
-  isValidArtworkId,
-  isValidTrackIdForArtwork,
-  parseAndValidateImageDataUrl,
-  SupportedArtworkMime,
-} from './src/utils/artworkManager';
-import {
-  AppSoundSettings,
-  DriveAuthDiagnosticStep,
-  DriveFailedFileRecord,
-  GoogleDriveStatus,
-  GoogleDriveSyncState,
-  ListeningSessionRecord,
-  PlaybackEventType,
-  PlaybackTelemetryEvent,
-  Playlist,
-  SonoraNotification,
-  SourceType,
-  Track,
-} from './src/types/music';
-import { INITIAL_PLAYLISTS, PRESERVED_ARTWORK_PRESETS } from './src/data/catalog';
 
 const ARTWORK_BY_PRESET_ID = new Map<string, string>(
   PRESERVED_ARTWORK_PRESETS.map((p) => [p.id, p.artwork])
@@ -524,6 +525,10 @@ function buildSealedTokenForSession(session: ActiveSession): string {
     googleAccountName: session.googleAccountName,
     googleAccountPicture: session.googleAccountPicture,
     driveStatus: session.driveStatus,
+    selectedDriveFolderId: ownerStore.selectedDriveFolderId,
+    selectedDriveFolderName: ownerStore.selectedDriveFolder,
+    selectedDriveFolderConfirmed: ownerStore.selectedDriveFolderConfirmed,
+    includeDriveSubfolders: ownerStore.includeDriveSubfolders,
     createdAt: session.createdAt,
     expiresAt: session.expiresAt,
   };
@@ -763,7 +768,7 @@ createOwnerSession(
   BOOT_SESSION_TOKEN
 );
 
-let autoBootstrapEnabled = true;
+let autoBootstrapEnabled = !IS_SERVERLESS_RUNTIME;
 
 function hashPasscode(passcode: string, salt: string): string {
   return crypto.scryptSync(passcode, salt, 64).toString('hex');
@@ -837,6 +842,23 @@ function resolveActiveSessionFromToken(token: string | null | undefined): Active
   const unsealed = unsealOwnerSession(token, SESSION_ENCRYPTION_KEY);
   if (!unsealed) return null;
 
+  // Recover confirmed Google Drive folder metadata from sealed cookie after serverless cold starts
+  if (
+    !ownerStore.selectedDriveFolderConfirmed &&
+    unsealed.selectedDriveFolderConfirmed &&
+    unsealed.selectedDriveFolderId &&
+    isValidDriveId(unsealed.selectedDriveFolderId)
+  ) {
+    ownerStore.selectedDriveFolderId = unsealed.selectedDriveFolderId;
+    ownerStore.selectedDriveFolder =
+      (unsealed.selectedDriveFolderName || 'Selected Music Folder').slice(0, 140);
+    ownerStore.selectedDriveFolderConfirmed = true;
+    if (typeof unsealed.includeDriveSubfolders === 'boolean') {
+      ownerStore.includeDriveSubfolders = unsealed.includeDriveSubfolders;
+    }
+    saveStore(ownerStore);
+  }
+
   // Re-hydrate stateless sealed session seamlessly across server restarts & serverless cold starts
   const existingById = activeSessions.get(unsealed.tokenId);
   if (existingById && Date.now() <= existingById.expiresAt) {
@@ -883,22 +905,80 @@ function resolveActiveSessionFromToken(token: string | null | undefined): Active
 }
 
 // Strict server-side owner authentication & single-owner allowlist middleware
-function extractOwnerSessionToken(req: Request): string | null {
+function extractOwnerSessionCandidates(req: Request): {
+  bearerToken: string | null;
+  cookieToken: string | null;
+} {
+  let bearerToken: string | null = null;
   const authHeader = req.headers.authorization;
   if (authHeader && authHeader.startsWith('Bearer ')) {
     const bearer = authHeader.slice('Bearer '.length).trim();
-    if (bearer) return bearer;
+    if (bearer) bearerToken = bearer;
   }
-  // Allow HttpOnly same-origin session cookie on GET/HEAD requests (e.g., native <audio> Range streaming)
   const cookies = parseCookieHeader(req.headers.cookie);
-  const cookieToken = cookies[OWNER_SESSION_COOKIE];
-  if (cookieToken) return cookieToken.trim();
-  return null;
+  const cookieToken = cookies[OWNER_SESSION_COOKIE]?.trim() || null;
+  return { bearerToken, cookieToken };
+}
+
+/**
+ * Resolves the freshest, most capable valid owner session across BOTH Authorization Bearer
+ * and the HttpOnly sonora_owner_session cookie so a stale pre-Drive Bearer token never
+ * overrides a newer Drive-connected cookie across serverless cold starts.
+ */
+function resolveBestSessionForRequest(req: Request): {
+  session: ActiveSession | null;
+  hadAnyToken: boolean;
+} {
+  const { bearerToken, cookieToken } = extractOwnerSessionCandidates(req);
+  const hadAnyToken = Boolean(bearerToken || cookieToken);
+  if (!hadAnyToken) {
+    return { session: null, hadAnyToken: false };
+  }
+
+  const bearerSession = bearerToken ? resolveActiveSessionFromToken(bearerToken) : null;
+  const cookieSession =
+    cookieToken && cookieToken !== bearerToken
+      ? resolveActiveSessionFromToken(cookieToken)
+      : null;
+
+  if (bearerSession && !cookieSession) {
+    return { session: bearerSession, hadAnyToken: true };
+  }
+  if (cookieSession && !bearerSession) {
+    return { session: cookieSession, hadAnyToken: true };
+  }
+  if (!bearerSession && !cookieSession) {
+    return { session: null, hadAnyToken: true };
+  }
+
+  // Both resolved to live sessions: prefer the one carrying verified Google Drive access,
+  // or the newer session if both have equal Drive capability.
+  const b = bearerSession!;
+  const c = cookieSession!;
+  const bHasDrive = Boolean(b.googleAccessToken && b.driveApiVerified);
+  const cHasDrive = Boolean(c.googleAccessToken && c.driveApiVerified);
+
+  if (cHasDrive && !bHasDrive) {
+    return { session: c, hadAnyToken: true };
+  }
+  if (bHasDrive && !cHasDrive) {
+    return { session: b, hadAnyToken: true };
+  }
+  if (c.googleAccessToken && !b.googleAccessToken) {
+    return { session: c, hadAnyToken: true };
+  }
+  if (b.googleAccessToken && !c.googleAccessToken) {
+    return { session: b, hadAnyToken: true };
+  }
+  return {
+    session: c.createdAt > b.createdAt ? c : b,
+    hadAnyToken: true,
+  };
 }
 
 function requireOwnerAuth(req: Request, res: Response, next: NextFunction) {
-  const token = extractOwnerSessionToken(req);
-  if (!token) {
+  const { session, hadAnyToken } = resolveBestSessionForRequest(req);
+  if (!hadAnyToken) {
     res.status(401).json({
       ok: false,
       code: 'OWNER_SESSION_EXPIRED',
@@ -908,7 +988,6 @@ function requireOwnerAuth(req: Request, res: Response, next: NextFunction) {
     return;
   }
 
-  const session = resolveActiveSessionFromToken(token);
   if (!session || Date.now() > session.expiresAt) {
     res.status(401).json({
       ok: false,
@@ -1013,7 +1092,7 @@ export async function createSonoraApp() {
   app.get('/api/auth/bootstrap', rateLimiter(60, 60_000), async (req, res) => {
     const cookies = parseCookieHeader(req.headers.cookie);
     const explicitlyLoggedOut = cookies[OWNER_LOGOUT_COOKIE] === '1';
-    const tokenCandidate = extractOwnerSessionToken(req);
+    const { session: bestExisting } = resolveBestSessionForRequest(req);
     const headerGoogleToken =
       typeof req.headers['x-google-access-token'] === 'string'
         ? req.headers['x-google-access-token'].trim()
@@ -1023,26 +1102,27 @@ export async function createSonoraApp() {
         ? req.headers['x-firebase-id-token'].trim()
         : '';
 
-    if (tokenCandidate) {
-      const existing = resolveActiveSessionFromToken(tokenCandidate);
-      if (existing && Date.now() <= existing.expiresAt) {
-        if (headerGoogleToken) {
-          adoptVerifiedHeaderGoogleToken(existing, headerGoogleToken);
-        }
-        const sealedToken = setOwnerSessionCookie(req, res, existing);
-        res.json({
-          authenticated: true,
-          token: sealedToken,
-          canonicalOwnerEmail: getCanonicalOwnerEmail(),
-          profile: buildOwnerProfilePayload(existing),
-          driveSync: buildDriveSyncState(existing),
-          soundSettings: ownerStore.soundSettings,
-          hasPasscodeConfigured: Boolean(
-            process.env.SONORA_OWNER_PASSCODE || ownerStore.claimedPasscodeHash
-          ),
-        });
-        return;
+    if (
+      bestExisting &&
+      Date.now() <= bestExisting.expiresAt &&
+      bestExisting.email.toLowerCase() === getCanonicalOwnerEmail()
+    ) {
+      if (headerGoogleToken) {
+        adoptVerifiedHeaderGoogleToken(bestExisting, headerGoogleToken);
       }
+      const sealedToken = setOwnerSessionCookie(req, res, bestExisting);
+      res.json({
+        authenticated: true,
+        token: sealedToken,
+        canonicalOwnerEmail: getCanonicalOwnerEmail(),
+        profile: buildOwnerProfilePayload(bestExisting),
+        driveSync: buildDriveSyncState(bestExisting),
+        soundSettings: ownerStore.soundSettings,
+        hasPasscodeConfigured: Boolean(
+          process.env.SONORA_OWNER_PASSCODE || ownerStore.claimedPasscodeHash
+        ),
+      });
+      return;
     }
 
     // Attempt stateless cryptographic Firebase RS256 ID token recovery if user is signed into Firebase on client
@@ -1057,7 +1137,7 @@ export async function createSonoraApp() {
         fbVerified.emailVerified &&
         fbVerified.email === canonicalOwner
       ) {
-        autoBootstrapEnabled = true;
+        if (!IS_SERVERLESS_RUNTIME) autoBootstrapEnabled = true;
         const recoveredSession = createOwnerSession(
           canonicalOwner,
           fbVerified.name || ownerStore.ownerDisplayName,
@@ -1179,7 +1259,7 @@ export async function createSonoraApp() {
             return;
           }
 
-          autoBootstrapEnabled = true;
+          if (!IS_SERVERLESS_RUNTIME) autoBootstrapEnabled = true;
           saveStore(ownerStore);
 
           const session = createOwnerSession(
@@ -1220,7 +1300,7 @@ export async function createSonoraApp() {
           });
           return;
         }
-        autoBootstrapEnabled = true;
+        if (!IS_SERVERLESS_RUNTIME) autoBootstrapEnabled = true;
         const session = createOwnerSession(
           canonicalOwner,
           fbVerified.name || ownerStore.ownerDisplayName,
@@ -1249,7 +1329,7 @@ export async function createSonoraApp() {
         }
       }
 
-      autoBootstrapEnabled = true;
+      if (!IS_SERVERLESS_RUNTIME) autoBootstrapEnabled = true;
       if (typeof displayName === 'string' && displayName.trim()) {
         ownerStore.ownerDisplayName = displayName.trim().slice(0, 60);
         saveStore(ownerStore);
@@ -1946,9 +2026,11 @@ export async function createSonoraApp() {
       );
       ownerStore.driveConnected = isTrulyAuthorized;
       saveStore(ownerStore);
+      const sealedToken = setOwnerSessionCookie(req, res, session);
 
       res.json({
         ok: true,
+        token: sealedToken,
         driveConnected: isTrulyAuthorized,
         selectedDriveFolder: ownerStore.selectedDriveFolder,
         selectedDriveFolderId: ownerStore.selectedDriveFolderId,
@@ -2305,9 +2387,11 @@ export async function createSonoraApp() {
           read: false,
         });
         saveStore(ownerStore);
+        const sealedToken = setOwnerSessionCookie(req, res, session);
 
         res.json({
           ok: true,
+          token: sealedToken,
           driveConnected: true,
           addedTracks: syncResult.addedTracks.map(hydrateTrackArtwork),
           tracks: ownerStore.personalTracks.map(hydrateTrackArtwork),
@@ -2505,12 +2589,18 @@ export async function createSonoraApp() {
       req.on('close', onClientClose);
 
       try {
+        const indexedTrack = ownerStore.personalTracks.find((t) => t.driveFileId === fileId);
         const upstreamHeaders: Record<string, string> = {
           Authorization: `Bearer ${accessToken}`,
         };
-        const parsedRange = parseByteRangeHeader(rangeHeader);
-        if (rangeHeader && rangeHeader.startsWith('bytes=')) {
-          upstreamHeaders.Range = rangeHeader;
+        const parsedRange = parseByteRangeHeader(rangeHeader, indexedTrack?.fileSizeBytes);
+        const { upstreamRange } = clampDriveRangeHeader({
+          rangeHeader,
+          knownTotalSize: indexedTrack?.fileSizeBytes,
+          isServerless: IS_SERVERLESS_RUNTIME,
+        });
+        if (upstreamRange) {
+          upstreamHeaders.Range = upstreamRange;
         }
 
         const driveRes = await fetch(
@@ -2576,8 +2666,7 @@ export async function createSonoraApp() {
           return;
         }
 
-        // Look up known track MIME type from indexed metadata if Drive returns generic application/octet-stream
-        const indexedTrack = ownerStore.personalTracks.find((t) => t.driveFileId === fileId);
+        // Reuse indexed track MIME type if Drive returns generic application/octet-stream
         const upstreamContentType = (driveRes.headers.get('content-type') || '').toLowerCase();
         const resolvedContentType =
           upstreamContentType &&

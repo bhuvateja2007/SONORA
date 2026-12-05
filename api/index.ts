@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { createSonoraApp } from '../server';
+import { createSonoraApp } from '../server.js';
 
 const appPromise = createSonoraApp();
 
