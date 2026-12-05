@@ -1303,35 +1303,47 @@ export async function createSonoraApp() {
       }
 
       // Firebase RS256 ID token passwordless verification for canonical owner
+      const hasExplicitPasscode = typeof passcode === 'string' && passcode.length > 0;
       if (typeof firebaseIdToken === 'string' && firebaseIdToken.trim().length > 0 && firebaseConfig.projectId) {
         const fbVerified = await verifyFirebaseIdToken({
           idToken: firebaseIdToken.trim(),
           projectId: firebaseConfig.projectId,
         });
-        if (!fbVerified.valid || !fbVerified.emailVerified || fbVerified.email !== canonicalOwner) {
+        if (!fbVerified.valid) {
+          if (!hasExplicitPasscode) {
+            res.status(401).json({
+              code: 'FIREBASE_TOKEN_INVALID',
+              error: fbVerified.reason || 'Firebase ID token verification failed.',
+            });
+            return;
+          }
+          // If an explicit owner passcode was submitted alongside a stale/expired Firebase token,
+          // continue to strict passcode verification below without bypassing canonicalOwner check.
+        } else if (!fbVerified.emailVerified || fbVerified.email !== canonicalOwner) {
           res.status(403).json({
             code: 'OWNER_IDENTITY_MISMATCH',
-            error: fbVerified.reason || 'Firebase identity verification rejected.',
+            error: `Owner identity mismatch: Firebase account "${fbVerified.email || 'unknown'}" does not match configured SONORA owner "${canonicalOwner}".`,
+          });
+          return;
+        } else {
+          if (!IS_SERVERLESS_RUNTIME) autoBootstrapEnabled = true;
+          const session = createOwnerSession(
+            canonicalOwner,
+            fbVerified.name || ownerStore.ownerDisplayName,
+            fbVerified.picture || ownerStore.ownerAvatarUrl,
+            'google_verified',
+            null
+          );
+          const sealedToken = setOwnerSessionCookie(req, res, session);
+          res.json({
+            authenticated: true,
+            token: sealedToken,
+            canonicalOwnerEmail: canonicalOwner,
+            profile: buildOwnerProfilePayload(session),
+            driveSync: buildDriveSyncState(session),
           });
           return;
         }
-        if (!IS_SERVERLESS_RUNTIME) autoBootstrapEnabled = true;
-        const session = createOwnerSession(
-          canonicalOwner,
-          fbVerified.name || ownerStore.ownerDisplayName,
-          fbVerified.picture || ownerStore.ownerAvatarUrl,
-          'google_verified',
-          null
-        );
-        const sealedToken = setOwnerSessionCookie(req, res, session);
-        res.json({
-          authenticated: true,
-          token: sealedToken,
-          canonicalOwnerEmail: canonicalOwner,
-          profile: buildOwnerProfilePayload(session),
-          driveSync: buildDriveSyncState(session),
-        });
-        return;
       }
 
       const hasPasscode = Boolean(
@@ -1339,7 +1351,10 @@ export async function createSonoraApp() {
       );
       if (hasPasscode) {
         if (typeof passcode !== 'string' || !verifyPasscode(passcode)) {
-          res.status(401).json({ error: 'Invalid owner passcode.' });
+          res.status(401).json({
+            code: 'INVALID_PASSCODE',
+            error: 'Invalid owner passcode.',
+          });
           return;
         }
       }

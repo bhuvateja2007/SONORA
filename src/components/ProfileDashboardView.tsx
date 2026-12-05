@@ -472,7 +472,7 @@ export function ProfileDashboardView({
       variants={SECTION_STAGGER_VARIANTS}
       initial={motionInitial}
       animate="visible"
-      className="px-4 md:px-8 pt-6 md:pt-7 pb-40 md:pb-28 w-full min-w-0 flex flex-col gap-8"
+      className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-5 sm:pt-6 pb-32 md:pb-28 min-w-0 flex flex-col gap-8"
     >
       {/* 1.2 Profile Identity Header & Monthly Navigation Control */}
       <motion.header

@@ -14,6 +14,7 @@ import { NotificationPreferences } from '../utils/stage3bLogic';
 import { useMotionPreferences } from '../utils/useMotionPreferences';
 import { AnimatedPresetArtwork } from './AnimatedPresetArtwork';
 import { GoogleDrivePanel } from './GoogleDrivePanel';
+import { PWAInstallButton } from './PWAInstallButton';
 import { SonoraIcon } from './SonoraIcons';
 
 interface SettingsViewProps {
@@ -151,7 +152,7 @@ export function SettingsView({
       initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.24 }}
-      className="w-full max-w-6xl px-4 md:px-8 pt-6 md:pt-7 pb-44 md:pb-32 flex flex-col gap-8 overflow-x-hidden"
+      className="w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-5 sm:pt-6 pb-36 md:pb-32 flex flex-col gap-8 min-w-0"
     >
       <header>
         <span className="font-label text-label-sm text-on-surface-muted uppercase tracking-wider">
@@ -182,6 +183,9 @@ export function SettingsView({
         onClearFinishedUploads={onClearFinishedUploads}
         onOpenDriveLibrary={onOpenDriveLibrary}
       />
+
+      {/* 1b. Mobile App & Progressive Web App (PWA) Installation */}
+      <PWAInstallButton variant="settings" />
 
       {/* 2. Personal Audio & Independent Application Sound Controls (Phase 3 Requirement) */}
       <section className="flex flex-col gap-4">

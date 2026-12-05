@@ -4,6 +4,7 @@ import { DiscoverView } from './components/DiscoverView';
 import { HomeView } from './components/HomeView';
 import { LibraryView, LocalImportSummary } from './components/LibraryView';
 import { NowPlayingView } from './components/NowPlayingView';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { PlaybackChrome } from './components/PlaybackChrome';
 import { ProfileDashboardView } from './components/ProfileDashboardView';
 import { SettingsView } from './components/SettingsView';
@@ -39,6 +40,10 @@ import {
   Track,
 } from './types/music';
 import { checkTrackPlaybackCompatibility } from './utils/audioCodecSupport';
+import {
+  describeAuthNetworkException,
+  parseAuthApiResponse,
+} from './utils/authDiagnostics';
 import {
   DriveUploadError,
   MAX_CONCURRENT_DRIVE_UPLOADS,
@@ -593,9 +598,20 @@ export default function App() {
         headers['X-Firebase-Id-Token'] = fbIdToken;
       }
       const res = await fetch('/api/auth/bootstrap', {
+        credentials: 'same-origin',
         headers: Object.keys(headers).length > 0 ? headers : undefined,
       });
-      if (!res.ok) return null;
+      if (!res.ok) {
+        try {
+          const errData = (await res.json()) as { hasPasscodeConfigured?: boolean };
+          if (typeof errData.hasPasscodeConfigured === 'boolean') {
+            setHasPasscodeConfigured(errData.hasPasscodeConfigured);
+          }
+        } catch {
+          // Non-JSON 401/5xx body
+        }
+        return null;
+      }
       const data = (await res.json()) as {
         authenticated?: boolean;
         token?: string;
@@ -970,10 +986,21 @@ export default function App() {
         }
 
         const res = await fetch('/api/auth/bootstrap', {
+          credentials: 'same-origin',
           headers: Object.keys(headers).length > 0 ? headers : undefined,
         });
         if (!res.ok) {
-          if (mounted) setOwnerProfile(null);
+          if (mounted) {
+            setOwnerProfile(null);
+            try {
+              const errData = (await res.json()) as { hasPasscodeConfigured?: boolean };
+              if (typeof errData.hasPasscodeConfigured === 'boolean') {
+                setHasPasscodeConfigured(errData.hasPasscodeConfigured);
+              }
+            } catch {
+              // Non-JSON error response
+            }
+          }
           return;
         }
         const data = (await res.json()) as {
@@ -3048,31 +3075,48 @@ export default function App() {
         { ok: true; token: string } | { ok: false; error: string }
       > => {
         const fbIdToken = await getFirebaseIdTokenSafe(true);
-        const verifyRes = await fetch('/api/auth/verify', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Sonora-Client': 'sonora-web-v1',
-          },
-          body: JSON.stringify({
-            email: signInResult.email,
-            googleAccessToken: signInResult.accessToken,
-            ...(fbIdToken ? { firebaseIdToken: fbIdToken } : {}),
-          }),
-        });
-        const verifyData = (await verifyRes.json()) as {
+        let verifyRes: Response;
+        try {
+          verifyRes = await fetch('/api/auth/verify', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Sonora-Client': 'sonora-web-v1',
+            },
+            body: JSON.stringify({
+              email: signInResult.email,
+              googleAccessToken: signInResult.accessToken,
+              ...(fbIdToken ? { firebaseIdToken: fbIdToken } : {}),
+            }),
+          });
+        } catch (netErr) {
+          return {
+            ok: false,
+            error: describeAuthNetworkException(netErr, '/api/auth/verify'),
+          };
+        }
+        const parsedVerify = await parseAuthApiResponse<{
           authenticated?: boolean;
           token?: string;
           profile?: OwnerProfileSession;
           driveSync?: GoogleDriveSyncState;
           error?: string;
-        };
-        if (!verifyRes.ok || !verifyData.authenticated || !verifyData.token || !verifyData.profile) {
+          code?: string;
+          errorCode?: string;
+        }>(verifyRes, '/api/auth/verify');
+        const verifyData = parsedVerify.data;
+        if (
+          !parsedVerify.ok ||
+          !verifyData?.authenticated ||
+          !verifyData.token ||
+          !verifyData.profile
+        ) {
           return {
             ok: false,
             error:
-              verifyData.error ||
+              parsedVerify.errorMessage ||
+              verifyData?.error ||
               'Unauthorized Google account rejected by SONORA single-owner allowlist.',
           };
         }
@@ -3112,8 +3156,20 @@ export default function App() {
         diagnostics: [...steps],
       }));
 
-      const postDriveConnect = (tokenToUse: string) =>
-        fetch('/api/owner/drive-connect', {
+      type DriveConnectPayload = {
+        ok?: boolean;
+        token?: string;
+        profile?: OwnerProfileSession;
+        driveSync?: GoogleDriveSyncState;
+        tracks?: Track[];
+        diagnostics?: DriveAuthDiagnosticStep[];
+        error?: string;
+        code?: string;
+        errorCode?: string;
+      };
+
+      const postDriveConnect = async (tokenToUse: string) => {
+        const rawRes = await fetch('/api/owner/drive-connect', {
           method: 'POST',
           credentials: 'same-origin',
           headers: {
@@ -3125,18 +3181,19 @@ export default function App() {
             googleAccessToken: signInResult.accessToken,
           }),
         });
+        const parsed = await parseAuthApiResponse<DriveConnectPayload>(
+          rawRes,
+          '/api/owner/drive-connect'
+        );
+        return { rawRes, parsed };
+      };
 
-      let res = await postDriveConnect(ownerToken);
-      let data = (await res.json()) as {
-        ok?: boolean;
-        token?: string;
-        profile?: OwnerProfileSession;
-        driveSync?: GoogleDriveSyncState;
-        tracks?: Track[];
-        diagnostics?: DriveAuthDiagnosticStep[];
-        error?: string;
-        code?: string;
-        errorCode?: string;
+      let connectAttempt = await postDriveConnect(ownerToken);
+      let res = connectAttempt.rawRes;
+      let parsedConnect = connectAttempt.parsed;
+      let data: DriveConnectPayload = parsedConnect.data || {
+        ok: false,
+        error: parsedConnect.errorMessage,
       };
 
       if (
@@ -3163,8 +3220,13 @@ export default function App() {
           }
         }
         if (retryToken) {
-          res = await postDriveConnect(retryToken);
-          data = (await res.json()) as typeof data;
+          connectAttempt = await postDriveConnect(retryToken);
+          res = connectAttempt.rawRes;
+          parsedConnect = connectAttempt.parsed;
+          data = parsedConnect.data || {
+            ok: false,
+            error: parsedConnect.errorMessage,
+          };
         }
       }
 
@@ -4195,11 +4257,13 @@ export default function App() {
     passcode?: string;
     googleAccessToken?: string;
   }): Promise<{ ok: boolean; error?: string }> => {
+    explicitlyLoggedOutRef.current = false;
+    const fbIdToken = await getFirebaseIdTokenSafe();
+    let res: Response;
     try {
-      explicitlyLoggedOutRef.current = false;
-      const fbIdToken = await getFirebaseIdTokenSafe();
-      const res = await fetch('/api/auth/verify', {
+      res = await fetch('/api/auth/verify', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
           'X-Sonora-Client': 'sonora-web-v1',
@@ -4209,31 +4273,48 @@ export default function App() {
           ...(fbIdToken ? { firebaseIdToken: fbIdToken } : {}),
         }),
       });
-      const data = (await res.json()) as {
-        authenticated?: boolean;
-        token?: string;
-        profile?: OwnerProfileSession;
-        driveSync?: GoogleDriveSyncState;
-        error?: string;
+    } catch (err) {
+      return { ok: false, error: describeAuthNetworkException(err, '/api/auth/verify') };
+    }
+
+    const parsed = await parseAuthApiResponse<{
+      authenticated?: boolean;
+      token?: string;
+      profile?: OwnerProfileSession;
+      driveSync?: GoogleDriveSyncState;
+      error?: string;
+      code?: string;
+      errorCode?: string;
+    }>(res, '/api/auth/verify');
+
+    const data = parsed.data;
+    if (!parsed.ok || !data?.authenticated || !data.token || !data.profile) {
+      return {
+        ok: false,
+        error:
+          parsed.errorMessage ||
+          data?.error ||
+          'Unauthorized account rejected by server allowlist.',
       };
-      if (!res.ok || !data.authenticated || !data.token || !data.profile) {
-        return {
-          ok: false,
-          error: data.error || 'Unauthorized account rejected by server allowlist.',
-        };
-      }
-      ownerTokenRef.current = data.token;
-      setOwnerProfile(data.profile);
-      if (data.driveSync) {
-        setDriveSyncState(data.driveSync);
-      }
-      const verifiedToken = data.token;
+    }
+
+    ownerTokenRef.current = data.token;
+    setOwnerProfile(data.profile);
+    if (data.driveSync) {
+      setDriveSyncState(data.driveSync);
+    }
+
+    // Hydrate owner analytics, notifications, and library without failing an already-verified sign-in
+    const verifiedToken = data.token;
+    try {
       const [, notifRes, libRes] = await Promise.all([
         syncAnalyticsFromServer(selectedAnalyticsPeriod, verifiedToken),
         fetch('/api/owner/notifications', {
+          credentials: 'same-origin',
           headers: { Authorization: `Bearer ${verifiedToken}` },
         }).catch(() => null),
         fetch('/api/owner/library', {
+          credentials: 'same-origin',
           headers: { Authorization: `Bearer ${verifiedToken}` },
         }).catch(() => null),
       ]);
@@ -4269,10 +4350,10 @@ export default function App() {
           audioEngine.updateSoundSettings(lData.soundSettings);
         }
       }
-      return { ok: true };
     } catch {
-      return { ok: false, error: 'Failed to reach authentication server.' };
+      // Non-fatal post-login hydration error: owner session is already verified and active
     }
+    return { ok: true };
   };
 
   const handleClaimPasscode = async (
@@ -4521,8 +4602,8 @@ export default function App() {
   const newUploadsCount = tracks.filter((t) => t.isNewUpload).length;
 
   return (
-    <div className="min-h-screen flex bg-surface text-on-surface">
-      {/* Persistent Desktop Sidebar */}
+    <div className="min-h-[100dvh] w-full flex flex-col bg-surface text-on-surface overflow-x-clip">
+      {/* Compact Sticky Top Bar & Slide-Over Navigation Drawer */}
       <Sidebar
         activeTab={activeTab}
         isNowPlayingOpen={isNowPlayingOpen && Boolean(currentTrack)}
@@ -4535,14 +4616,21 @@ export default function App() {
       />
 
       {/* Primary Viewport */}
-      <div className="flex-1 min-w-0 flex flex-col">
+      <div className="flex-1 min-w-0 w-full flex flex-col">
+        {/* Offline Network Status Indicator (visible only when offline) */}
+        <OfflineIndicator
+          offlineTrackCount={offlineCount}
+          onOpenOfflineLibrary={() => handleSelectSource('offline')}
+        />
+
         {/* Real Playback / Codec / Drive Reauthorization Notice Banner */}
         {playbackNotice && (
-          <div
-            role="alert"
-            data-testid="playback-notice-banner"
-            className="mx-4 md:mx-8 mt-4 rounded-xl bg-surface-elevated border border-electric-orange/50 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-          >
+          <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-4">
+            <div
+              role="alert"
+              data-testid="playback-notice-banner"
+              className="rounded-xl bg-surface-elevated border border-electric-orange/50 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            >
             <div className="flex items-start gap-3 min-w-0">
               <span className="material-symbols-outlined text-title-md text-electric-orange shrink-0 mt-0.5">
                 {playbackNotice.type === 'unsupported_format'
@@ -4593,6 +4681,7 @@ export default function App() {
                 Dismiss
               </button>
             </div>
+            </div>
           </div>
         )}
 
@@ -4630,11 +4719,13 @@ export default function App() {
         )}
 
         {loadingDriveTrackId && (
-          <div className="mx-4 md:mx-8 mt-3 rounded-lg bg-surface-elevated border border-outline-subtle/50 px-4 py-2 flex items-center gap-2.5 text-body-sm text-on-surface-muted">
-            <span className="material-symbols-outlined text-title-sm text-electric-orange animate-spin">
-              progress_activity
-            </span>
-            <span>Buffering original master audio from Google Drive...</span>
+          <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-3">
+            <div className="rounded-lg bg-surface-elevated border border-outline-subtle/50 px-4 py-2 flex items-center gap-2.5 text-body-sm text-on-surface-muted">
+              <span className="material-symbols-outlined text-title-sm text-electric-orange animate-spin">
+                progress_activity
+              </span>
+              <span>Buffering original master audio from Google Drive...</span>
+            </div>
           </div>
         )}
 

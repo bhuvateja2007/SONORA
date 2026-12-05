@@ -216,11 +216,8 @@ export async function verifyFirebaseIdToken(options: {
   }
 
   try {
-    const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf-8')) as {
-      alg?: string;
-      kid?: string;
-    };
-    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf-8')) as {
+    let header: { alg?: string; kid?: string };
+    let payload: {
       iss?: string;
       aud?: string;
       sub?: string;
@@ -232,6 +229,12 @@ export async function verifyFirebaseIdToken(options: {
       iat?: number;
       auth_time?: number;
     };
+    try {
+      header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf-8')) as typeof header;
+      payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf-8')) as typeof payload;
+    } catch {
+      return { valid: false, reason: 'Malformed Firebase ID token payload.' };
+    }
 
     if (header.alg !== 'RS256' || !header.kid) {
       return { valid: false, reason: 'Unsupported JWT algorithm or missing kid.' };

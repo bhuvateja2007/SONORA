@@ -47,7 +47,7 @@ export function DiscoverView({
   const favouritesCount = tracks.filter((t) => t.isFavourite).length;
 
   return (
-    <div className="px-4 md:px-8 pt-6 md:pt-7 pb-40 md:pb-28 flex flex-col gap-8">
+    <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-5 sm:pt-6 pb-32 md:pb-28 flex flex-col gap-8 min-w-0">
       <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <span className="font-label text-label-sm text-electric-orange uppercase tracking-wider">
@@ -110,7 +110,7 @@ export function DiscoverView({
             </button>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {driveTracks.slice(0, 6).map((track) => {
               const isCurrent = currentTrack?.id === track.id;
               return (
@@ -187,7 +187,7 @@ export function DiscoverView({
       {/* Personal Playlists */}
       <section className="flex flex-col gap-4">
         <h2 className="font-headline text-headline-sm text-on-surface">Personal playlists</h2>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {playlists.map((pl) => {
             const count = pl.isFavouritesPlaylist
               ? favouritesCount

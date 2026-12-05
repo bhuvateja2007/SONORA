@@ -143,10 +143,13 @@
 
 /* Base typography & accessible focus hygiene */
 @layer base {
-  html {
+  html,
+  body {
     color-scheme: dark;
     background-color: #0B0B0D;
     color: #F5F5F7;
+    overflow-x: clip;
+    overscroll-behavior-y: none;
   }
 
   button:focus-visible,
@@ -194,6 +197,40 @@
 
 .pt-safe {
   padding-top: env(safe-area-inset-top, 0px);
+}
+
+.pl-safe {
+  padding-left: env(safe-area-inset-left, 0px);
+}
+
+.pr-safe {
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+@keyframes sonora-drawer-in {
+  from {
+    transform: translate3d(-100%, 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes sonora-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.sonora-drawer-enter {
+  animation: sonora-drawer-in 200ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+
+.sonora-backdrop-enter {
+  animation: sonora-fade-in 160ms ease-out both;
 }
 
 /* Compositor-only (transform + opacity) ambient motion layers for preserved artwork themes */

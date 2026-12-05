@@ -241,7 +241,7 @@ export function LibraryView({
       initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.24 }}
-      className="px-4 md:px-8 pt-6 md:pt-7 pb-40 md:pb-28 flex flex-col gap-6"
+      className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-5 sm:pt-6 pb-32 md:pb-28 flex flex-col gap-6 min-w-0"
     >
       <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
@@ -628,11 +628,15 @@ export function LibraryView({
                             : 'Queued for Drive'}
                         </span>
                       )}
-                      {track.isOffline && (
-                        <span className="px-2 py-0.5 rounded-full bg-success/10 font-mono text-[10px] text-success shrink-0">
+                      {track.isOffline ? (
+                        <span className="px-2 py-0.5 rounded-full bg-success/15 border border-success/30 font-mono text-[10px] text-success shrink-0">
                           Available offline
                         </span>
-                      )}
+                      ) : track.source === 'Google Drive' && !track.sourceMissing ? (
+                        <span className="px-2 py-0.5 rounded-full bg-surface-secondary border border-outline-subtle/50 font-mono text-[10px] text-on-surface-muted shrink-0">
+                          Drive Online
+                        </span>
+                      ) : null}
                       {offlineFailed && (
                         <span
                           title={track.offlineError || 'Offline download failed'}
@@ -660,7 +664,7 @@ export function LibraryView({
                   </div>
                 </button>
 
-                <div className="flex items-center justify-between lg:justify-end flex-wrap lg:flex-nowrap gap-1.5 sm:gap-2 pl-[62px] lg:pl-0 shrink-0 min-w-0">
+                <div className="flex items-center justify-between lg:justify-end flex-wrap lg:flex-nowrap gap-1.5 sm:gap-2 pl-0 sm:pl-[62px] lg:pl-0 shrink-0 min-w-0">
                   <span className="hidden lg:inline-block font-mono text-mono-sm text-on-surface-muted px-2 py-0.5 rounded-sm bg-surface-secondary">
                     {track.shortFormat}
                   </span>

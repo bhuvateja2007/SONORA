@@ -3,6 +3,10 @@ import http from 'node:http';
 import test from 'node:test';
 import type { Track } from '../types/music';
 import {
+  describeAuthNetworkException,
+  parseAuthApiResponse,
+} from './authDiagnostics';
+import {
   fetchDriveAudioBlobChunked,
   mergeDriveSyncTracksPreservingUserState,
   mergeServerTracksIntoClient,
@@ -704,6 +708,134 @@ test('cold serverless flow: unauthenticated -> /api/auth/verify -> /api/owner/dr
     } else {
       fs.writeFileSync(tmpStorePath, prevTmpStore, 'utf-8');
     }
+  }
+});
+
+test('parseAuthApiResponse accurately classifies Vercel 500 HTML, invalid JSON, 403 mismatch, 401 Firebase/passcode/session errors, and network failures', async () => {
+  const html500 = new Response('A server error has occurred: FUNCTION_INVOCATION_FAILED', {
+    status: 500,
+    headers: { 'Content-Type': 'text/plain' },
+  });
+  const parsed500 = await parseAuthApiResponse(html500, '/api/auth/verify');
+  assert.equal(parsed500.ok, false);
+  assert.equal(parsed500.category, 'server_function_error');
+  assert.ok(parsed500.errorMessage?.includes('HTTP 500'));
+
+  const mismatch403 = new Response(
+    JSON.stringify({ code: 'OWNER_IDENTITY_MISMATCH', error: 'Owner identity mismatch' }),
+    { status: 403, headers: { 'Content-Type': 'application/json' } }
+  );
+  const parsed403 = await parseAuthApiResponse(mismatch403, '/api/auth/verify');
+  assert.equal(parsed403.category, 'owner_identity_mismatch');
+  assert.equal(parsed403.errorMessage, 'Owner identity mismatch');
+
+  const fb401 = new Response(
+    JSON.stringify({ code: 'FIREBASE_TOKEN_INVALID', error: 'Firebase ID token expired.' }),
+    { status: 401, headers: { 'Content-Type': 'application/json' } }
+  );
+  const parsedFb = await parseAuthApiResponse(fb401, '/api/auth/verify');
+  assert.equal(parsedFb.category, 'firebase_verification_failed');
+  assert.equal(parsedFb.errorMessage, 'Firebase ID token expired.');
+
+  const pass401 = new Response(
+    JSON.stringify({ code: 'INVALID_PASSCODE', error: 'Invalid owner passcode.' }),
+    { status: 401, headers: { 'Content-Type': 'application/json' } }
+  );
+  const parsedPass = await parseAuthApiResponse(pass401, '/api/auth/verify');
+  assert.equal(parsedPass.category, 'invalid_passcode');
+
+  const expired401 = new Response(
+    JSON.stringify({ code: 'OWNER_SESSION_EXPIRED', error: 'Session expired' }),
+    { status: 401, headers: { 'Content-Type': 'application/json' } }
+  );
+  const parsedExp = await parseAuthApiResponse(expired401, '/api/owner/drive-connect');
+  assert.equal(parsedExp.category, 'session_expired');
+
+  const netMsg = describeAuthNetworkException(new TypeError('Failed to fetch'), '/api/auth/verify');
+  assert.ok(netMsg.includes('/api/auth/verify'));
+  assert.ok(netMsg.includes('Failed to fetch'));
+});
+
+test('POST /api/auth/verify returns clean 401 FIREBASE_TOKEN_INVALID on malformed JWT and falls back to strict passcode verification when passcode is supplied', async () => {
+  const prevSecret = process.env.SONORA_SESSION_SECRET;
+  const prevPasscode = process.env.SONORA_OWNER_PASSCODE;
+  const prevVercel = process.env.VERCEL;
+  process.env.SONORA_SESSION_SECRET = 'test-recovery-session-secret-0123456789abcdef';
+  process.env.SONORA_OWNER_PASSCODE = 'recovery-test-passcode';
+  process.env.VERCEL = '1';
+
+  const { createSonoraApp } = await import('../../server.js');
+  const app = await createSonoraApp();
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    // 1. Unauthenticated /api/auth/bootstrap returns 401 WITH hasPasscodeConfigured: true
+    const bootRes = await fetch(`${baseUrl}/api/auth/bootstrap`);
+    assert.equal(bootRes.status, 401);
+    const bootJson = (await bootRes.json()) as { hasPasscodeConfigured?: boolean; code?: string };
+    assert.equal(bootJson.code, 'OWNER_SESSION_EXPIRED');
+    assert.equal(bootJson.hasPasscodeConfigured, true);
+
+    // 2. Malformed Firebase token without passcode -> clean 401 FIREBASE_TOKEN_INVALID (not 403 or raw JSON.parse error)
+    const badFbRes = await fetch(`${baseUrl}/api/auth/verify`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Sonora-Client': 'sonora-web-v1',
+      },
+      body: JSON.stringify({
+        email: 'rahulsharrrrrrr@gmail.com',
+        firebaseIdToken: 'invalid.jwt.token',
+      }),
+    });
+    assert.equal(badFbRes.status, 401);
+    const badFbJson = (await badFbRes.json()) as { code?: string; error?: string };
+    assert.equal(badFbJson.code, 'FIREBASE_TOKEN_INVALID');
+    assert.equal(badFbJson.error, 'Malformed Firebase ID token payload.');
+
+    // 3. Stale/malformed Firebase token WITH valid owner passcode -> succeeds (200) for canonical owner
+    const fallbackPassRes = await fetch(`${baseUrl}/api/auth/verify`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Sonora-Client': 'sonora-web-v1',
+      },
+      body: JSON.stringify({
+        email: 'rahulsharrrrrrr@gmail.com',
+        firebaseIdToken: 'invalid.jwt.token',
+        passcode: 'recovery-test-passcode',
+      }),
+    });
+    assert.equal(fallbackPassRes.status, 200);
+    const fallbackPassJson = (await fallbackPassRes.json()) as { authenticated?: boolean; token?: string };
+    assert.equal(fallbackPassJson.authenticated, true);
+    assert.ok(fallbackPassJson.token);
+
+    // 4. Wrong owner email with valid passcode STILL strictly rejected with HTTP 403
+    const unauthRes = await fetch(`${baseUrl}/api/auth/verify`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Sonora-Client': 'sonora-web-v1',
+      },
+      body: JSON.stringify({
+        email: 'intruder@example.com',
+        passcode: 'recovery-test-passcode',
+      }),
+    });
+    assert.equal(unauthRes.status, 403);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    if (prevSecret === undefined) delete process.env.SONORA_SESSION_SECRET;
+    else process.env.SONORA_SESSION_SECRET = prevSecret;
+    if (prevPasscode === undefined) delete process.env.SONORA_OWNER_PASSCODE;
+    else process.env.SONORA_OWNER_PASSCODE = prevPasscode;
+    if (prevVercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = prevVercel;
   }
 });
 

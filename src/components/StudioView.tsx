@@ -75,7 +75,7 @@ export function StudioView({
       initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.24 }}
-      className="px-4 md:px-8 pt-6 md:pt-7 pb-40 md:pb-28 flex flex-col gap-7"
+      className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-5 sm:pt-6 pb-32 md:pb-28 flex flex-col gap-7 min-w-0"
     >
       <header className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
@@ -200,17 +200,17 @@ export function StudioView({
       <div className="grid grid-cols-12 gap-5 items-stretch">
         {/* Live Spectrum & Waveform Canvas */}
         <section className="col-span-12 lg:col-span-8 rounded-lg bg-surface-elevated border border-outline-subtle/50 p-5 flex flex-col justify-between gap-4">
-          <div className="flex items-center justify-between gap-4">
-            <div>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 min-w-0">
+            <div className="min-w-0">
               <h2 className="font-headline text-title-lg text-on-surface">
                 Real-Time Spectrum &amp; Waveform
               </h2>
-              <p className="font-mono text-mono-sm text-on-surface-muted tabular-nums">
+              <p className="font-mono text-mono-sm text-on-surface-muted tabular-nums truncate">
                 {currentTrack?.format || 'Standby Signal'} • {selectedOutput.desktopName} •{' '}
                 {bypassDsp ? 'BYPASS (FLAT)' : '5-BAND DSP ACTIVE'}
               </p>
             </div>
-            <div className="flex items-center gap-3 font-mono text-mono-sm tabular-nums">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-mono-sm tabular-nums shrink-0">
               <span className="text-on-surface-muted">
                 Bass {Math.round(telemetry.bassEnergy * 100)}%
               </span>
@@ -336,7 +336,7 @@ export function StudioView({
           </div>
         </div>
 
-        <div className="grid grid-cols-5 gap-3 sm:gap-6">
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3 sm:gap-5">
           {eqBands.map((band, idx) => {
             const effectiveGain = bypassDsp ? 0 : band.gain;
             const fillPct = Math.round(((effectiveGain + 12) / 24) * 100);

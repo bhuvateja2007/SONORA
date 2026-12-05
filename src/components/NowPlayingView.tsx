@@ -11,7 +11,6 @@ import {
 import { useMotionPreferences } from '../utils/useMotionPreferences';
 import { ArtworkImage } from './ArtworkImage';
 import { AudioReactiveCanvas } from './AudioReactiveCanvas';
-import { PillTrackStepper } from './PillTrackStepper';
 
 interface NowPlayingViewProps {
   track: Track;
@@ -86,10 +85,6 @@ export function NowPlayingView({
 
   const upNextTracks = queue.filter((t) => t.id !== track.id);
   const palette = getTrackAccentPalette(track);
-  const activeQueueIndex = Math.max(
-    0,
-    queue.findIndex((t) => t.id === track.id)
-  );
 
   const handleDirectionalPrev = () => {
     setDirection(-1);
@@ -137,20 +132,6 @@ export function NowPlayingView({
             </motion.button>
 
             <div className="flex items-center gap-3">
-              <PillTrackStepper
-                totalTracks={queue.length}
-                activeIndex={activeQueueIndex}
-                playbackProgress={progressRatio}
-                palette={palette}
-                onPrev={handleDirectionalPrev}
-                onNext={handleDirectionalNext}
-                onSelectIndex={(idx) => {
-                  const target = queue[idx];
-                  if (target) onPlayQueueTrack(target);
-                }}
-                size="sm"
-                ariaLabelPrefix="Now playing queue"
-              />
               <span className="px-3 py-1.5 rounded-full bg-surface-elevated font-mono text-mono-sm text-on-surface-muted tabular-nums">
                 {track.source} • {track.format}
               </span>
@@ -636,7 +617,7 @@ export function NowPlayingView({
         animate={{ opacity: 1, y: 0 }}
         exit={prefersReducedMotion ? undefined : { opacity: 0, y: 36 }}
         transition={MOTION_SPRINGS.fluid}
-        className="md:hidden fixed inset-0 z-50 bg-surface flex flex-col justify-between px-6 py-6 overflow-y-auto"
+        className="md:hidden fixed inset-0 z-50 bg-surface flex flex-col justify-between px-5 py-5 pt-safe pb-safe overflow-y-auto"
       >
         {/* Dynamic Ambient Glow */}
         <motion.div
@@ -750,16 +731,6 @@ export function NowPlayingView({
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0">
-              <PillTrackStepper
-                totalTracks={queue.length}
-                activeIndex={activeQueueIndex}
-                playbackProgress={progressRatio}
-                palette={palette}
-                onPrev={handleDirectionalPrev}
-                onNext={handleDirectionalNext}
-                size="sm"
-                ariaLabelPrefix="Track"
-              />
               <motion.button
                 type="button"
                 whileTap={prefersReducedMotion ? undefined : { scale: 0.85 }}
