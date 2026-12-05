@@ -36,7 +36,7 @@ interface SettingsViewProps {
   onConnectGoogleDrive: (options?: {
     forceAccountSelect?: boolean;
     includeUploadScope?: boolean;
-  }) => Promise<{ ok: boolean; message: string }>;
+  }) => Promise<{ ok: boolean; message: string; folderConfirmed?: boolean }>;
   onAuthorizeFolderWithPicker: () => Promise<{ ok: boolean; message: string }>;
   onBrowseDriveFolders: (
     parentId: string,

@@ -40,7 +40,7 @@ export interface GoogleDrivePanelProps {
   onConnectGoogleDrive: (options?: {
     forceAccountSelect?: boolean;
     includeUploadScope?: boolean;
-  }) => Promise<{ ok: boolean; message: string }>;
+  }) => Promise<{ ok: boolean; message: string; folderConfirmed?: boolean }>;
   onAuthorizeFolderWithPicker: () => Promise<{ ok: boolean; message: string }>;
   onBrowseDriveFolders: (
     parentId: string,
@@ -266,7 +266,7 @@ export function GoogleDrivePanel({
         type: res.ok ? 'success' : 'error',
         text: res.message,
       });
-      if (res.ok && !driveSyncState.folderConfirmed) {
+      if (res.ok && !(res.folderConfirmed ?? driveSyncState.folderConfirmed)) {
         setShowFolderBrowser(true);
         setBreadcrumbs([{ id: 'root', name: 'My Drive' }]);
         await loadFolderLevel('root', '');

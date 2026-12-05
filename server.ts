@@ -293,8 +293,12 @@ function loadStore(): PersistedOwnerStore {
     if (storeFileToRead) {
       const raw = fs.readFileSync(storeFileToRead, 'utf-8');
       const parsed = JSON.parse(raw) as Partial<PersistedOwnerStore>;
+      const envOwnerOverride =
+        process.env.SONORA_OWNER_EMAIL && process.env.SONORA_OWNER_EMAIL.trim().includes('@')
+          ? process.env.SONORA_OWNER_EMAIL.trim()
+          : null;
       const canonicalOwner = normalizeCanonicalOwnerEmail(
-        parsed.authorizedGoogleEmail || parsed.ownerEmail || DEFAULT_OWNER_EMAIL
+        envOwnerOverride || parsed.authorizedGoogleEmail || parsed.ownerEmail || DEFAULT_OWNER_EMAIL
       );
       return {
         ownerEmail: canonicalOwner,
@@ -1229,61 +1233,72 @@ export async function createSonoraApp() {
       }
 
       // Real Google OAuth access token verification against Google's userinfo API
+      const hasFirebaseFallback =
+        typeof firebaseIdToken === 'string' &&
+        firebaseIdToken.trim().length > 0 &&
+        Boolean(firebaseConfig.projectId);
       if (typeof googleAccessToken === 'string' && googleAccessToken.trim().length > 0) {
         try {
           const gRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
             headers: { Authorization: `Bearer ${googleAccessToken.trim()}` },
           });
           if (!gRes.ok) {
-            res.status(401).json({
-              code: 'GOOGLE_OAUTH_EXPIRED',
-              error: 'Google OAuth access token verification failed.',
+            if (gRes.status >= 500 && hasFirebaseFallback) {
+              // Transient Google userinfo 5xx: fall through to cryptographic Firebase RS256 ID token check
+            } else {
+              res.status(401).json({
+                code: 'GOOGLE_OAUTH_EXPIRED',
+                error: 'Google OAuth access token verification failed.',
+              });
+              return;
+            }
+          } else {
+            const gUser = (await gRes.json()) as {
+              email?: string;
+              email_verified?: boolean;
+              name?: string;
+              picture?: string;
+            };
+            if (
+              !gUser.email ||
+              gUser.email.toLowerCase() !== canonicalOwner ||
+              gUser.email_verified === false
+            ) {
+              res.status(403).json({
+                code: 'OWNER_IDENTITY_MISMATCH',
+                error: `Owner identity mismatch: Google account "${gUser.email || 'unknown'}" does not match configured SONORA owner "${canonicalOwner}".`,
+              });
+              return;
+            }
+
+            if (!IS_SERVERLESS_RUNTIME) autoBootstrapEnabled = true;
+            saveStore(ownerStore);
+
+            const session = createOwnerSession(
+              canonicalOwner,
+              gUser.name || ownerStore.ownerDisplayName,
+              gUser.picture || ownerStore.ownerAvatarUrl,
+              'google_verified',
+              googleAccessToken.trim()
+            );
+            const sealedToken = setOwnerSessionCookie(req, res, session);
+            res.json({
+              authenticated: true,
+              token: sealedToken,
+              canonicalOwnerEmail: canonicalOwner,
+              profile: buildOwnerProfilePayload(session),
+              driveSync: buildDriveSyncState(session),
             });
             return;
           }
-          const gUser = (await gRes.json()) as {
-            email?: string;
-            email_verified?: boolean;
-            name?: string;
-            picture?: string;
-          };
-          if (
-            !gUser.email ||
-            gUser.email.toLowerCase() !== canonicalOwner ||
-            gUser.email_verified === false
-          ) {
-            res.status(403).json({
-              code: 'OWNER_IDENTITY_MISMATCH',
-              error: `Owner identity mismatch: Google account "${gUser.email || 'unknown'}" does not match configured SONORA owner "${canonicalOwner}".`,
-            });
-            return;
-          }
-
-          if (!IS_SERVERLESS_RUNTIME) autoBootstrapEnabled = true;
-          saveStore(ownerStore);
-
-          const session = createOwnerSession(
-            canonicalOwner,
-            gUser.name || ownerStore.ownerDisplayName,
-            gUser.picture || ownerStore.ownerAvatarUrl,
-            'google_verified',
-            googleAccessToken.trim()
-          );
-          const sealedToken = setOwnerSessionCookie(req, res, session);
-          res.json({
-            authenticated: true,
-            token: sealedToken,
-            canonicalOwnerEmail: canonicalOwner,
-            profile: buildOwnerProfilePayload(session),
-            driveSync: buildDriveSyncState(session),
-          });
-          return;
         } catch {
-          res.status(502).json({
-            code: 'DRIVE_API_UNAVAILABLE',
-            error: 'Unable to reach Google identity verification service.',
-          });
-          return;
+          if (!hasFirebaseFallback) {
+            res.status(502).json({
+              code: 'DRIVE_API_UNAVAILABLE',
+              error: 'Unable to reach Google identity verification service.',
+            });
+            return;
+          }
         }
       }
 

@@ -351,6 +351,7 @@ export default function App() {
   const ownerTokenRef = useRef<string | null>(null);
   const explicitlyLoggedOutRef = useRef<boolean>(false);
   const silentRenewalAttemptedRef = useRef<boolean>(false);
+  const firebaseAuthRecoveryAttemptedRef = useRef<boolean>(false);
   const isAndroidShell = useMemo(() => isNativeAndroidShell(), []);
   const [androidIslandEnabled, setAndroidIslandEnabled] = useState<boolean>(true);
   const [androidOverlayPermission, setAndroidOverlayPermission] = useState<boolean>(() =>
@@ -833,6 +834,63 @@ export default function App() {
           ...prev,
           firebaseAuthenticatedEmail: user.email || prev.firebaseAuthenticatedEmail,
         }));
+        // Firebase restores persisted IndexedDB auth asynchronously after mount;
+        // if initial /api/auth/bootstrap ran before Firebase hydrated, recover the
+        // owner session now using the verified Firebase RS256 ID token.
+        if (
+          !ownerTokenRef.current &&
+          !explicitlyLoggedOutRef.current &&
+          !firebaseAuthRecoveryAttemptedRef.current
+        ) {
+          firebaseAuthRecoveryAttemptedRef.current = true;
+          void (async () => {
+            const recoveredToken = await recoverOwnerSession();
+            if (!recoveredToken) return;
+            void syncAnalyticsFromServer(initialAnalyticsPeriodRef.current, recoveredToken);
+            const [notifRes, libRes] = await Promise.all([
+              fetch('/api/owner/notifications', {
+                credentials: 'same-origin',
+                headers: { Authorization: `Bearer ${recoveredToken}` },
+              }).catch(() => null),
+              fetch('/api/owner/library', {
+                credentials: 'same-origin',
+                headers: { Authorization: `Bearer ${recoveredToken}` },
+              }).catch(() => null),
+            ]);
+            if (notifRes?.ok) {
+              const nData = (await notifRes.json()) as {
+                notifications?: SonoraNotification[];
+              };
+              if (Array.isArray(nData.notifications)) {
+                setNotifications(nData.notifications);
+              }
+            }
+            if (libRes?.ok) {
+              const lData = (await libRes.json()) as {
+                tracks?: Track[];
+                playlists?: Playlist[];
+                soundSettings?: AppSoundSettings;
+              };
+              if (Array.isArray(lData.tracks) && lData.tracks.length > 0) {
+                setTracks((prev) =>
+                  mergeServerTracksIntoClient(prev, lData.tracks!, offlineBlobUrlCacheRef.current)
+                );
+              } else if (tracksRef.current.length > 0) {
+                void syncLibraryToServer(tracksRef.current, customPlaylistsRef.current, recoveredToken);
+              }
+              if (Array.isArray(lData.playlists) && lData.playlists.length > 0) {
+                setCustomPlaylists((prev) => {
+                  const incoming = lData.playlists!.filter((p) => p.id !== 'favourites');
+                  return incoming.length > 0 ? incoming : prev;
+                });
+              }
+              if (lData.soundSettings) {
+                setSoundSettings(lData.soundSettings);
+                audioEngine.updateSoundSettings(lData.soundSettings);
+              }
+            }
+          })();
+        }
       }
     });
 
@@ -840,7 +898,7 @@ export default function App() {
       unsubscribeGoogle();
       audioEngine.setPlaybackCallbacks({});
     };
-  }, [attemptSilentDriveRenewal, recoverOwnerSession, syncLibraryToServer]);
+  }, [attemptSilentDriveRenewal, recoverOwnerSession, syncAnalyticsFromServer, syncLibraryToServer]);
 
   const resolveAndPlayTrackRef = useRef<((track: Track, startAt?: number) => Promise<void>) | null>(
     null
@@ -2905,12 +2963,7 @@ export default function App() {
     forceAccountSelect?: boolean;
     forceConsent?: boolean;
     includeUploadScope?: boolean;
-  }): Promise<{ ok: boolean; message: string }> => {
-    let ownerToken = ownerTokenRef.current;
-    if (!ownerToken) {
-      ownerToken = await recoverOwnerSession();
-    }
-
+  }): Promise<{ ok: boolean; message: string; folderConfirmed?: boolean }> => {
     const steps: DriveAuthDiagnosticStep[] = buildDriveDiagnosticSteps();
     const updateStep = (
       stepNum: number,
@@ -2991,12 +3044,13 @@ export default function App() {
       updateStep(4, 'ok', 'Firebase authentication succeeded.');
       updateStep(5, 'ok', 'Google OAuth access token received in memory.');
 
-      // If no server owner session existed yet, establish it strictly through /api/auth/verify first
-      let justVerifiedOwner = false;
-      if (!ownerToken) {
+      const establishVerifiedOwnerSession = async (): Promise<
+        { ok: true; token: string } | { ok: false; error: string }
+      > => {
         const fbIdToken = await getFirebaseIdTokenSafe(true);
         const verifyRes = await fetch('/api/auth/verify', {
           method: 'POST',
+          credentials: 'same-origin',
           headers: {
             'Content-Type': 'application/json',
             'X-Sonora-Client': 'sonora-web-v1',
@@ -3015,9 +3069,25 @@ export default function App() {
           error?: string;
         };
         if (!verifyRes.ok || !verifyData.authenticated || !verifyData.token || !verifyData.profile) {
-          const rejectMsg =
-            verifyData.error ||
-            'Unauthorized Google account rejected by SONORA single-owner allowlist.';
+          return {
+            ok: false,
+            error:
+              verifyData.error ||
+              'Unauthorized Google account rejected by SONORA single-owner allowlist.',
+          };
+        }
+        ownerTokenRef.current = verifyData.token;
+        setOwnerProfile(verifyData.profile);
+        return { ok: true, token: verifyData.token };
+      };
+
+      // If no server owner session existed yet, establish it strictly through /api/auth/verify first
+      let ownerToken = ownerTokenRef.current;
+      let justVerifiedOwner = false;
+      if (!ownerToken) {
+        const established = await establishVerifiedOwnerSession();
+        if (!established.ok) {
+          const rejectMsg = established.error;
           updateStep(6, 'failed', rejectMsg);
           setDriveSyncState((prev) => ({
             ...prev,
@@ -3029,9 +3099,7 @@ export default function App() {
           }));
           return { ok: false, message: rejectMsg };
         }
-        ownerToken = verifyData.token;
-        ownerTokenRef.current = verifyData.token;
-        setOwnerProfile(verifyData.profile);
+        ownerToken = established.token;
         justVerifiedOwner = true;
       }
 
@@ -3047,6 +3115,7 @@ export default function App() {
       const postDriveConnect = (tokenToUse: string) =>
         fetch('/api/owner/drive-connect', {
           method: 'POST',
+          credentials: 'same-origin',
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${tokenToUse}`,
@@ -3074,9 +3143,27 @@ export default function App() {
         res.status === 401 &&
         (data.code === 'OWNER_SESSION_EXPIRED' || data.errorCode === 'OWNER_SESSION_EXPIRED')
       ) {
-        const recovered = await recoverOwnerSession();
-        if (recovered) {
-          res = await postDriveConnect(recovered);
+        let retryToken = await recoverOwnerSession();
+        if (!retryToken) {
+          const established = await establishVerifiedOwnerSession();
+          if (established.ok) {
+            retryToken = established.token;
+            justVerifiedOwner = true;
+          } else {
+            updateStep(6, 'failed', established.error);
+            setDriveSyncState((prev) => ({
+              ...prev,
+              status: 'connection_failed',
+              driveApiVerified: false,
+              firebaseAuthenticatedEmail: signInResult.email,
+              errorMessage: established.error,
+              diagnostics: [...steps],
+            }));
+            return { ok: false, message: established.error };
+          }
+        }
+        if (retryToken) {
+          res = await postDriveConnect(retryToken);
           data = (await res.json()) as typeof data;
         }
       }
@@ -3177,6 +3264,7 @@ export default function App() {
       return {
         ok: true,
         message: `Connected ${data.driveSync?.connectedAccountEmail || signInResult.email} with ${scopeSummary} (Drive API v3 verified).`,
+        folderConfirmed: Boolean(data.driveSync?.folderConfirmed),
       };
     } catch (err) {
       const oauthErr = err instanceof GoogleOAuthError ? err : null;
@@ -3271,6 +3359,7 @@ export default function App() {
       let res = await postConfig(ownerToken);
       let data = (await res.json()) as {
         ok?: boolean;
+        token?: string;
         profile?: OwnerProfileSession;
         driveSync?: GoogleDriveSyncState;
         error?: string;
@@ -3297,6 +3386,7 @@ export default function App() {
           message: data.error || 'Failed to save Google Picker folder authorization.',
         };
       }
+      if (data.token) ownerTokenRef.current = data.token;
       if (data.profile) setOwnerProfile(data.profile);
       if (data.driveSync) setDriveSyncState(data.driveSync);
       audioEngine.playNotificationSound();
@@ -4214,6 +4304,7 @@ export default function App() {
   const handleLogoutOwner = async () => {
     explicitlyLoggedOutRef.current = true;
     silentRenewalAttemptedRef.current = false;
+    firebaseAuthRecoveryAttemptedRef.current = false;
     const token = ownerTokenRef.current;
     if (token) {
       try {

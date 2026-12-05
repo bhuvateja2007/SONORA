@@ -485,3 +485,225 @@ test('server resolves Drive-connected cookie over stale pre-Drive Bearer token a
     else process.env.VERCEL = prevVercel;
   }
 });
+
+test('cold serverless flow: unauthenticated -> /api/auth/verify -> /api/owner/drive-connect -> Picker /api/owner/drive-config -> cookie persistence', async () => {
+  const fs = await import('node:fs');
+  const tmpStorePath = '/tmp/sonora-data/sonora-private-store.json';
+  const prevTmpStore = fs.existsSync(tmpStorePath) ? fs.readFileSync(tmpStorePath, 'utf-8') : null;
+  const prevSecret = process.env.SONORA_SESSION_SECRET;
+  const prevVercel = process.env.VERCEL;
+  process.env.SONORA_SESSION_SECRET = 'test-recovery-session-secret-0123456789abcdef';
+  process.env.VERCEL = '1';
+
+  const { createSonoraApp } = await import('../../server.js');
+  const app = await createSonoraApp();
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  const originalFetch = globalThis.fetch;
+  const mockGoogleToken = 'ya29.unit-test-live-google-token-secret-do-not-leak';
+
+  const extractSessionCookie = (res: Response): string => {
+    const getSetCookie = (res.headers as Headers & { getSetCookie?: () => string[] }).getSetCookie;
+    const rawList = typeof getSetCookie === 'function'
+      ? getSetCookie.call(res.headers)
+      : [res.headers.get('set-cookie') || ''];
+    const match = rawList
+      .map((line) => line.split(';')[0].trim())
+      .find((pair) => pair.startsWith('sonora_owner_session=') && pair.length > 'sonora_owner_session='.length);
+    assert.ok(match, 'Expected non-empty sonora_owner_session Set-Cookie header');
+    return match;
+  };
+
+  try {
+    // Mock Google OAuth userinfo, tokeninfo, and Drive API v3 about/files verification endpoints
+    globalThis.fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.startsWith('https://www.googleapis.com/oauth2/v3/userinfo')) {
+        return new Response(
+          JSON.stringify({
+            email: 'rahulsharrrrrrr@gmail.com',
+            email_verified: true,
+            name: 'Rahila Sharm',
+            picture: 'https://lh3.googleusercontent.com/test-avatar',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.startsWith('https://oauth2.googleapis.com/tokeninfo')) {
+        return new Response(
+          JSON.stringify({
+            email: 'rahulsharrrrrrr@gmail.com',
+            scope:
+              'openid email profile https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file',
+            expires_in: '3500',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.startsWith('https://www.googleapis.com/drive/v3/about')) {
+        return new Response(
+          JSON.stringify({
+            user: {
+              emailAddress: 'rahulsharrrrrrr@gmail.com',
+              displayName: 'Rahila Sharm',
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.startsWith('https://www.googleapis.com/drive/v3/files')) {
+        return new Response(
+          JSON.stringify({ files: [{ id: '1PickerFolderId999', name: 'MUSIC' }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return originalFetch(input, init);
+    };
+
+    // 1. Unauthenticated /api/owner/drive-connect must still reject with 401 OWNER_SESSION_EXPIRED (never bypassed)
+    const blockedConnect = await originalFetch(`${baseUrl}/api/owner/drive-connect`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Sonora-Client': 'sonora-web-v1',
+      },
+      body: JSON.stringify({ googleAccessToken: mockGoogleToken }),
+    });
+    assert.equal(blockedConnect.status, 401);
+    const blockedJson = (await blockedConnect.json()) as { code?: string };
+    assert.equal(blockedJson.code, 'OWNER_SESSION_EXPIRED');
+
+    // 2. Establish verified owner session via POST /api/auth/verify using Google OAuth token
+    const verifyRes = await originalFetch(`${baseUrl}/api/auth/verify`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Sonora-Client': 'sonora-web-v1',
+      },
+      body: JSON.stringify({
+        email: 'rahulsharrrrrrr@gmail.com',
+        googleAccessToken: mockGoogleToken,
+      }),
+    });
+    assert.equal(verifyRes.status, 200);
+    const verifyText = await verifyRes.text();
+    assert.equal(verifyText.includes(mockGoogleToken), false, 'Raw Google token must never leak in /api/auth/verify');
+    const verifyJson = JSON.parse(verifyText) as {
+      authenticated: boolean;
+      token: string;
+      profile: { email: string };
+    };
+    assert.equal(verifyJson.authenticated, true);
+    assert.equal(verifyJson.profile.email, 'rahulsharrrrrrr@gmail.com');
+    const preDriveBearerToken = verifyJson.token;
+    const preDriveCookie = extractSessionCookie(verifyRes);
+
+    // 3. Connect Google Drive via POST /api/owner/drive-connect (drive.readonly + drive.file verified)
+    const connectRes = await originalFetch(`${baseUrl}/api/owner/drive-connect`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${preDriveBearerToken}`,
+        Cookie: preDriveCookie,
+        'X-Sonora-Client': 'sonora-web-v1',
+      },
+      body: JSON.stringify({ googleAccessToken: mockGoogleToken }),
+    });
+    assert.equal(connectRes.status, 200);
+    const connectText = await connectRes.text();
+    assert.equal(connectText.includes(mockGoogleToken), false, 'Raw Google token must never leak in /api/owner/drive-connect');
+    const connectJson = JSON.parse(connectText) as {
+      ok: boolean;
+      token: string;
+      driveSync: {
+        status: string;
+        canReadDrive: boolean;
+        canUploadToDrive: boolean;
+        driveApiVerified: boolean;
+      };
+    };
+    assert.equal(connectJson.ok, true);
+    assert.equal(connectJson.driveSync.status, 'connected');
+    assert.equal(connectJson.driveSync.canReadDrive, true);
+    assert.equal(connectJson.driveSync.canUploadToDrive, true);
+    assert.equal(connectJson.driveSync.driveApiVerified, true);
+    const driveConnectedCookie = extractSessionCookie(connectRes);
+
+    // 4. Confirm Picker folder via POST /api/owner/drive-config -> returns refreshed sealed token + Set-Cookie
+    const pickerConfigRes = await originalFetch(`${baseUrl}/api/owner/drive-config`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${connectJson.token}`,
+        Cookie: driveConnectedCookie,
+        'X-Sonora-Client': 'sonora-web-v1',
+      },
+      body: JSON.stringify({
+        selectedDriveFolderId: '1PickerFolderId999',
+        selectedDriveFolder: 'My Drive / MUSIC',
+        includeSubfolders: true,
+        pickerAuthorized: true,
+      }),
+    });
+    assert.equal(pickerConfigRes.status, 200);
+    const pickerJson = (await pickerConfigRes.json()) as {
+      ok: boolean;
+      token?: string;
+      pickerAuthorizedFolderId?: string | null;
+      driveSync?: { folderConfirmed: boolean; selectedFolderId: string };
+    };
+    assert.equal(pickerJson.ok, true);
+    assert.ok(pickerJson.token, 'Expected refreshed sealed token from /api/owner/drive-config');
+    assert.equal(pickerJson.pickerAuthorizedFolderId, '1PickerFolderId999');
+    assert.equal(pickerJson.driveSync?.folderConfirmed, true);
+    const pickerCookie = extractSessionCookie(pickerConfigRes);
+
+    // 5. Subsequent GET /api/auth/bootstrap with STALE pre-Drive Bearer + NEWEST Picker cookie preserves full Drive state
+    const reloadBootRes = await originalFetch(`${baseUrl}/api/auth/bootstrap`, {
+      headers: {
+        Authorization: `Bearer ${preDriveBearerToken}`,
+        Cookie: pickerCookie,
+      },
+    });
+    assert.equal(reloadBootRes.status, 200);
+    const reloadBootJson = (await reloadBootRes.json()) as {
+      authenticated: boolean;
+      profile: { driveConnected: boolean };
+      driveSync: {
+        status: string;
+        canReadDrive: boolean;
+        canUploadToDrive: boolean;
+        folderConfirmed: boolean;
+        selectedFolderId: string;
+      };
+    };
+    assert.equal(reloadBootJson.authenticated, true);
+    assert.equal(reloadBootJson.profile.driveConnected, true);
+    assert.equal(reloadBootJson.driveSync.status, 'connected');
+    assert.equal(reloadBootJson.driveSync.canReadDrive, true);
+    assert.equal(reloadBootJson.driveSync.canUploadToDrive, true);
+    assert.equal(reloadBootJson.driveSync.folderConfirmed, true);
+    assert.equal(reloadBootJson.driveSync.selectedFolderId, '1PickerFolderId999');
+  } finally {
+    globalThis.fetch = originalFetch;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    if (prevSecret === undefined) delete process.env.SONORA_SESSION_SECRET;
+    else process.env.SONORA_SESSION_SECRET = prevSecret;
+    if (prevVercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = prevVercel;
+    if (prevTmpStore === null) {
+      try {
+        if (fs.existsSync(tmpStorePath)) fs.unlinkSync(tmpStorePath);
+      } catch {
+        // Ignore cleanup errors
+      }
+    } else {
+      fs.writeFileSync(tmpStorePath, prevTmpStore, 'utf-8');
+    }
+  }
+});
+
